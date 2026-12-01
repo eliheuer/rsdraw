@@ -3,12 +3,14 @@
 
 //! The selection frame, its handles, and hit testing.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use kurbo::{Affine, Point, Rect, Vec2};
 
-use super::Editor;
+use super::ink::CachedInk;
 use super::input::Interaction;
+use super::{Editor, id_membership};
 use crate::label::{FRAME_HEADING_HEIGHT, label_box};
 use crate::shape::{ArrowBody, Hit, Shape, ShapeId, ShapeKind, bounds_of};
 use crate::text::TextEngine;
@@ -270,16 +272,43 @@ impl Editor {
         hollow.map(|(id, _)| (id, Hit::Hollow))
     }
 
-    /// Every shape whose paint is within `margin` of a page point.
-    pub(crate) fn shapes_touching(&mut self, page: Point, margin: f64) -> Vec<ShapeId> {
-        let shapes = &self.document.pages[self.page].shapes;
-        shapes
-            .iter()
-            .filter(|shape| {
-                Self::hit_shape(shape, page, margin, &mut self.text) == Some(Hit::Solid)
-            })
-            .map(|shape| shape.id)
-            .collect()
+    pub(super) fn erase_at(&mut self, from: Point, to: Point) {
+        let margin = 5.0 / self.camera().zoom;
+        let steps = ((from.distance(to) / (margin * 0.75)).ceil() as usize).clamp(1, 64);
+        let last = if from == to { 0 } else { steps };
+        let samples: Vec<_> = (0..=last)
+            .map(|step| from.lerp(to, step as f64 / steps as f64))
+            .collect();
+        let sweep = Rect::from_points(samples[0], samples[last]);
+        let already_marked = id_membership(&self.erasing);
+        let mut hits = Vec::new();
+        let mut ink_index = 0;
+        for shape in &self.document.pages[self.page].shapes {
+            let ink = CachedInk::for_shape(&mut self.ink_cache, &mut ink_index, shape);
+            if already_marked(shape.id) {
+                continue;
+            }
+            let first = match ink {
+                Some(ink) => ink.first_hit(shape, &samples, sweep, margin),
+                None => samples.iter().position(|&point| {
+                    Self::hit_shape(shape, point, margin, &mut self.text) == Some(Hit::Solid)
+                }),
+            };
+            if let Some(sample) = first {
+                hits.push((sample, shape.id));
+            }
+        }
+        self.ink_cache.truncate(ink_index);
+        drop(already_marked);
+
+        // Mark in pointer order, keeping page order for shapes hit by the same sample.
+        hits.sort_by_key(|&(sample, _)| sample);
+        let mut seen = HashSet::new();
+        self.erasing.extend(
+            hits.into_iter()
+                .map(|(_, id)| id)
+                .filter(|id| seen.insert(*id)),
+        );
     }
 
     /// Resize `initial` shapes: the frame point `anchor` stays, and the frame scales by

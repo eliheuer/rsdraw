@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use rsdraw_core::Editor;
 use rsdraw_core::document::History;
-use rsdraw_core::editor::{Key, Modifiers, PointerButton, StyleChange};
+use rsdraw_core::editor::{Key, Modifiers, PointerButton, StyleChange, Tool};
 use rsdraw_core::freehand::InkPoint;
 use rsdraw_core::geo::GeoKind;
 use rsdraw_core::imaging::Painter;
@@ -177,6 +177,92 @@ fn recolor_above_ink() {
     );
 }
 
+fn erase_ink() {
+    let mut samples = [[0.0; 7]; 7];
+    let points = wave(1024);
+    let mods = Modifiers::default();
+    let start = Point::new(63.0, 22.0);
+    let near_miss = Point::new(95.0, 22.0);
+    let one_hit = Point::new(95.0, 54.0);
+    let dense_start = Point::new(63.0, 62.0);
+    let dense_miss = Point::new(95.0, 62.0);
+    let many_hits = Point::new(95.0, 94.0);
+    for run in &mut samples {
+        let mut board = Editor::new();
+        for i in 0..400 {
+            let y = match i {
+                0 => 32.0,
+                1..=32 => 72.0 + f64::from(i % 7) * 0.25,
+                _ => 120.0 + f64::from(i - 33) * 18.0,
+            };
+            add(
+                &mut board,
+                0.0,
+                y,
+                ShapeKind::Draw {
+                    points: points.clone(),
+                    closed: false,
+                    complete: true,
+                },
+            );
+        }
+        let expected: Vec<_> = board.current_page().shapes[..33]
+            .iter()
+            .map(|s| s.id)
+            .collect();
+        board.set_tool(Tool::Eraser);
+        let now = Instant::now();
+        board.pointer_down(start, PointerButton::Primary, mods, 1);
+        run[0] = now.elapsed().as_secs_f64() * 1e6;
+        assert!(board.erasing.is_empty());
+        // The approach to the dense group first reaches its bounds. The following
+        // horizontal sweep stays inside all 32 bounds but misses the centerlines.
+        for (row, (end, hits)) in [
+            (near_miss, 0),
+            (one_hit, 1),
+            (dense_start, 1),
+            (dense_miss, 1),
+            (many_hits, 33),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let now = Instant::now();
+            board.pointer_move(end, mods);
+            run[row + 1] = now.elapsed().as_secs_f64() * 1e6;
+            let mut marked = board.erasing.clone();
+            marked.sort_unstable();
+            assert_eq!(marked, expected[..hits]);
+        }
+        // The viewport has already painted the marked strokes and their neighbors
+        // when the button comes up. Time release through the next scene recording.
+        let mut scene = Scene::new();
+        board.paint(&mut Painter::new(&mut scene));
+        scene.clear();
+        let now = Instant::now();
+        board.pointer_up(many_hits, PointerButton::Primary, mods);
+        board.paint(&mut Painter::new(&mut scene));
+        run[6] = now.elapsed().as_secs_f64() * 1e6;
+        black_box(&scene);
+        assert_eq!(board.current_page().shapes.len(), 400 - expected.len());
+        assert!(expected.iter().all(|&id| board.shape(id).is_none()));
+    }
+    for (index, label) in [
+        "First eraser press near ink on a fresh 400-stroke page",
+        "Move eraser 32 px past nearby ink (warm miss)",
+        "Move eraser 32 px across one new stroke",
+        "Approach 32 previously untouched overlapping stroke bounds",
+        "Move eraser 32 px inside 32 overlapping ink bounds (warm miss)",
+        "Move eraser 32 px across 32 new strokes",
+        "Release eraser after 33 hits and record the remaining visible ink",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        report(label, samples.map(|run| run[index]));
+    }
+}
+
 fn main() {
     let mut board = Editor::new();
     for i in 0..4096 {
@@ -263,4 +349,5 @@ fn main() {
     edit_commands(16384, true);
     edit_commands(16384, false);
     recolor_above_ink();
+    erase_ink();
 }

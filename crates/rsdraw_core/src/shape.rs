@@ -314,10 +314,14 @@ impl Shape {
 
     /// The axis-aligned bounds in page space.
     pub fn page_bounds(&self) -> Rect {
+        self.local_bounds_to_page(self.local_bounds())
+    }
+
+    pub(crate) fn local_bounds_to_page(&self, bounds: Rect) -> Rect {
         if self.rotation == 0.0 {
-            self.local_bounds() + Vec2::new(self.x, self.y)
+            bounds + Vec2::new(self.x, self.y)
         } else {
-            bounds_of(self.page_corners().into_iter())
+            self.transform().transform_rect_bbox(bounds)
         }
     }
 
@@ -645,6 +649,48 @@ pub fn distance_to_polyline(polyline: &[Point], p: Point) -> f64 {
             .windows(2)
             .map(|pair| distance_to_segment(pair[0], pair[1], p))
             .fold(f64::MAX, f64::min),
+    }
+}
+
+/// A flattened outline with bounds for runs of segments on long ink strokes.
+pub(crate) struct HitPolyline {
+    points: Vec<Point>,
+    bounds: Vec<Rect>,
+}
+
+impl HitPolyline {
+    const SEGMENTS_PER_CHUNK: usize = 32;
+
+    pub(crate) fn new(path: &BezPath) -> Self {
+        let points = flatten(path);
+        let bounds = if points.len() > Self::SEGMENTS_PER_CHUNK + 1 {
+            Self::chunks(&points)
+                .map(|chunk| bounds_of(chunk.iter().copied()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self { points, bounds }
+    }
+
+    fn chunks(points: &[Point]) -> impl Iterator<Item = &[Point]> {
+        // Adjacent chunks share a vertex so the segment across a boundary is tested.
+        (0..points.len().saturating_sub(1))
+            .step_by(Self::SEGMENTS_PER_CHUNK)
+            .map(|start| &points[start..(start + Self::SEGMENTS_PER_CHUNK + 1).min(points.len())])
+    }
+
+    pub(crate) fn touches(&self, point: Point, reach: f64) -> bool {
+        if self.bounds.is_empty() {
+            return distance_to_polyline(&self.points, point) <= reach;
+        }
+        let query = Rect::from_points(point, point).inflate(reach, reach);
+        self.bounds
+            .iter()
+            .zip(Self::chunks(&self.points))
+            .any(|(bounds, chunk)| {
+                bounds.overlaps(query) && distance_to_polyline(chunk, point) <= reach
+            })
     }
 }
 

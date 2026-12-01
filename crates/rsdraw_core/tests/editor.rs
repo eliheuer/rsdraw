@@ -6,9 +6,10 @@
 use kurbo::{Point, Vec2};
 use rsdraw_core::Editor;
 use rsdraw_core::editor::{Key, Modifiers, PointerButton, StyleChange, Tool};
+use rsdraw_core::freehand::InkPoint;
 use rsdraw_core::geo::GeoKind;
-use rsdraw_core::shape::{ShapeId, ShapeKind};
-use rsdraw_core::style::{ColorName, DashStyle, FillStyle, SizeStyle};
+use rsdraw_core::shape::{Shape, ShapeId, ShapeKind};
+use rsdraw_core::style::{ColorName, DashStyle, FillStyle, SizeStyle, Style};
 
 const NONE: Modifiers = Modifiers {
     shift: false,
@@ -313,6 +314,125 @@ fn the_eraser_deletes_what_it_crosses() {
     editor.set_tool(Tool::Eraser);
     drag(&mut editor, (200.0, 50.0), (200.0, 150.0));
     assert_eq!(editor.current_page().shapes.len(), 1);
+}
+
+#[test]
+fn eraser_samples_keep_first_contact_order_and_include_labels() {
+    let mut editor = Editor::new();
+    let [right, pen, marker, between] = [
+        (Tool::Draw, 80.0),
+        (Tool::Draw, 40.0),
+        (Tool::Highlight, 40.0),
+        (Tool::Draw, 60.0),
+    ]
+    .map(|(tool, x)| {
+        editor.set_tool(tool);
+        drag(&mut editor, (x, 100.0), (x + 100.0, 100.0));
+        let stroke = std::sync::Arc::make_mut(editor.document.pages[0].shapes.last_mut().unwrap());
+        stroke.rotation = std::f64::consts::FRAC_PI_2;
+        stroke.id
+    });
+    editor.set_tool(Tool::Frame);
+    drag(&mut editor, (160.0, 170.0), (260.0, 270.0));
+    let frame = editor.selection[0];
+    editor.set_tool(Tool::Arrow);
+    drag(&mut editor, (240.0, 160.0), (320.0, 160.0));
+    let arrow = editor.selection[0];
+    editor.begin_editing(arrow, false);
+    editor.paste("Arrow label");
+    editor.end_editing();
+    let before = editor.document.clone();
+
+    // The capped sweep samples every 40 units. It touches two coincident strokes
+    // at x=40 and both labels above their shapes, but skips the stroke at x=60.
+    let start = Point::new(0.0, 150.0);
+    let end = Point::new(2560.0, 150.0);
+    let hits = [pen, marker, right, frame, arrow];
+    editor.set_tool(Tool::Eraser);
+    editor.pointer_down(start, PointerButton::Primary, NONE, 1);
+    editor.pointer_move(end, NONE);
+    assert_eq!(editor.erasing, hits);
+    editor.pointer_move(start, NONE);
+    assert_eq!(editor.erasing, hits);
+    editor.pointer_up(start, PointerButton::Primary, NONE);
+    assert_eq!(editor.current_page().shapes.len(), 1);
+    assert_eq!(editor.current_page().shapes[0].id, between);
+    editor.undo();
+    assert_eq!(editor.document, before);
+}
+
+#[test]
+fn an_active_eraser_sees_stroke_edits_at_the_same_pointer_position() {
+    let mut editor = Editor::new();
+    editor.set_tool(Tool::Draw);
+    let end = Point::new(160.0, 160.0);
+    editor.pointer_down(Point::ZERO, PointerButton::Primary, NONE, 1);
+    editor.pointer_move(Point::new(160.0, 0.0), NONE);
+    editor.pointer_move(end, NONE);
+    editor.pointer_up(end, PointerButton::Primary, NONE);
+    let id = editor.current_page().shapes[0].id;
+    editor.set_tool(Tool::Eraser);
+    let at = Point::new(0.0, 20.0);
+    editor.pointer_down(at, PointerButton::Primary, NONE, 1);
+    assert!(editor.erasing.is_empty());
+
+    // Move the middle control point across the diagonal while keeping both bounds
+    // and point count intact.
+    let stroke = editor.document.pages[0].get_mut(id).unwrap();
+    let ShapeKind::Draw { points, .. } = &mut stroke.kind else {
+        unreachable!()
+    };
+    (points[1].x, points[1].y) = (0.0, 160.0);
+    editor.pointer_move(at, NONE);
+    assert_eq!(editor.erasing, [id]);
+    editor.key_down(Key::Escape, NONE);
+    assert!(editor.erasing.is_empty());
+    assert!(editor.shape(id).is_some());
+}
+
+#[test]
+fn eraser_hits_long_closed_strokes_at_segment_boundaries_and_inside_the_fill() {
+    let mut editor = Editor::new();
+    let points: Vec<_> = (0..=80)
+        .map(|i| InkPoint::new(f64::from(i) * 32.0, 0.0))
+        .chain((1..=60).map(|i| InkPoint::new(2560.0, f64::from(i) * 32.0)))
+        .collect();
+    let both = [FillStyle::None, FillStyle::Fill].map(|fill| {
+        let id = editor.document.allocate_id();
+        editor.document.pages[0]
+            .shapes
+            .push(std::sync::Arc::new(Shape {
+                id,
+                x: 0.0,
+                y: 0.0,
+                rotation: 0.0,
+                seed: 0,
+                style: Style {
+                    fill,
+                    ..Style::default()
+                },
+                kind: ShapeKind::Draw {
+                    points: points.clone(),
+                    closed: true,
+                    complete: true,
+                },
+            }));
+        id
+    });
+    editor.set_tool(Tool::Eraser);
+    // Probe the midpoints of adjacent segments at the first 32-segment boundary,
+    // then the diagonal closing edge and its two sides, all within the stroke bounds.
+    for (at, expected) in [
+        ((1024.0, 0.0), &both[..]),
+        ((1056.0, 0.0), &both[..]),
+        ((1280.0, 960.0), &both[..]),
+        ((1280.0, 950.0), &both[1..]),
+        ((1280.0, 970.0), &[]),
+    ] {
+        editor.pointer_down(at.into(), PointerButton::Primary, NONE, 1);
+        assert_eq!(editor.erasing, expected, "probe at {at:?}");
+        editor.cancel_interaction();
+    }
 }
 
 #[test]

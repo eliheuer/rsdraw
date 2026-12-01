@@ -142,6 +142,10 @@ impl Layout {
         self.items.iter().find(|item| item.rect.contains(at))
     }
 
+    fn hover_changed(&self, from: Point, to: Point) -> bool {
+        self.item_at(from).map(|item| item.rect) != self.item_at(to).map(|item| item.rect)
+    }
+
     fn covers(&self, at: Point) -> bool {
         self.popup.is_some_and(|popup| popup.contains(at))
             || self.panels.iter().any(|(panel, _)| panel.contains(at))
@@ -1276,8 +1280,11 @@ impl App {
     pub(crate) fn pointer_move(&mut self, at: Point, mods: Modifiers) -> bool {
         let previous = std::mem::replace(&mut self.pointer, at);
         if self.canvas_drag {
+            let marked = self.editor.erasing.len();
             self.editor.pointer_move(at, mods);
-            return true;
+            return !self.editor.is_erasing()
+                || self.editor.erasing.len() != marked
+                || (at != previous && self.layout().hover_changed(previous, at));
         }
         let layout = self.layout();
         if self.pressed == Some(Action::OpacitySlider) {
@@ -1296,8 +1303,7 @@ impl App {
         } else {
             self.editor.pointer_move(at, mods);
         }
-        let hovered_item = |point| layout.item_at(point).map(|item| item.rect);
-        old_hover != self.editor.hover || hovered_item(previous) != hovered_item(at)
+        old_hover != self.editor.hover || layout.hover_changed(previous, at)
     }
 
     pub(crate) fn pointer_up(&mut self, at: Point, button: PointerButton, mods: Modifiers) {
@@ -1450,6 +1456,54 @@ mod tests {
         assert!(app.pointer_move(Point::new(100.0, 150.0), NONE));
         assert!(!app.pointer_move(Point::new(100.0, 152.0), NONE));
         assert!(app.pointer_move(canvas, NONE));
+    }
+
+    #[test]
+    fn eraser_drag_repaints_new_marks_and_toolbar_hover() {
+        let mut app = App::new(true);
+        for x in [300.0, 520.0] {
+            app.perform(Action::Tool(Tool::Geo(GeoKind::Rectangle)));
+            drag(&mut app, (x, 180.0), (x + 45.0, 240.0));
+        }
+        app.perform(Action::Tool(Tool::Eraser));
+        let start = Point::new(150.0, 210.0);
+        app.pointer_down(start, PointerButton::Primary, NONE, 1);
+        let mut repaints = 0;
+        for i in 1..=90 {
+            let at = start + Vec2::new(f64::from(i) * 6.0, 0.0);
+            let marked = app.editor.erasing.len();
+            let repaint = app.pointer_move(at, NONE);
+            assert_eq!(repaint, app.editor.erasing.len() != marked);
+            repaints += usize::from(repaint);
+            assert_eq!(app.editor.pointer, at);
+        }
+        assert_eq!(app.editor.erasing.len(), 2);
+        assert_eq!(repaints, 2);
+
+        let menu = Point::from(center_of(&app, Action::OpenMenu(Menu::Main)));
+        assert!(app.pointer_move(menu, NONE));
+        assert!(!app.pointer_move(menu + Vec2::new(1.0, 0.0), NONE));
+        assert!(app.pointer_move(start, NONE));
+        app.pointer_up(start, PointerButton::Primary, NONE);
+        assert!(app.editor.current_page().shapes.is_empty());
+    }
+
+    #[test]
+    fn panning_with_the_eraser_tool_repaints() {
+        let mut app = App::new(true);
+        app.perform(Action::Tool(Tool::Eraser));
+        let start = Point::new(250.0, 200.0);
+        let end = start + Vec2::new(50.0, 20.0);
+        for button in [PointerButton::Middle, PointerButton::Primary] {
+            if button == PointerButton::Primary {
+                app.key_down(Key::Space, NONE);
+            }
+            let camera = app.editor.camera();
+            app.pointer_down(start, button, NONE, 1);
+            assert!(app.pointer_move(end, NONE));
+            assert_ne!(app.editor.camera().origin, camera.origin);
+            app.pointer_up(end, button, NONE);
+        }
     }
 
     #[test]

@@ -6,6 +6,7 @@
 //! This file holds the state and the commands. The sibling files hold one concern each:
 //! pointer and keyboard input, the selection frame, text editing and painting.
 
+mod ink;
 mod input;
 mod paint;
 mod select;
@@ -226,7 +227,7 @@ pub struct Editor {
     pub history: History,
     /// Fonts and text layout.
     pub text: TextEngine,
-    ink_cache: Vec<paint::CachedInk>,
+    ink_cache: Vec<ink::CachedInk>,
     /// The size of the canvas in screen pixels.
     pub viewport: Size,
     pub(crate) interaction: Interaction,

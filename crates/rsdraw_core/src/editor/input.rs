@@ -197,6 +197,11 @@ impl Editor {
         !matches!(self.interaction, Interaction::Idle)
     }
 
+    /// True while a pointer gesture is marking shapes for erasure.
+    pub fn is_erasing(&self) -> bool {
+        matches!(self.interaction, Interaction::Erasing { .. })
+    }
+
     fn finish_shape_tool(&mut self, id: ShapeId) {
         self.commit();
         if !self.tool_locked {
@@ -797,20 +802,6 @@ impl Editor {
         }
     }
 
-    fn erase_at(&mut self, from: Point, to: Point) {
-        let zoom = self.camera().zoom;
-        let margin = 5.0 / zoom;
-        let steps = ((from.distance(to) / (margin * 0.75)).ceil() as usize).clamp(1, 64);
-        for step in 0..=steps {
-            let point = from.lerp(to, step as f64 / steps as f64);
-            for id in self.shapes_touching(point, margin) {
-                if !self.erasing.contains(&id) {
-                    self.erasing.push(id);
-                }
-            }
-        }
-    }
-
     /// A pointer button went up at a screen position.
     pub fn pointer_up(&mut self, screen: Point, button: PointerButton, mods: Modifiers) {
         self.pointer = screen;
@@ -917,6 +908,8 @@ impl Editor {
                     let is_erased = super::id_membership(&erased);
                     self.page_mut().shapes.retain(|s| !is_erased(s.id));
                     self.selection.retain(|id| !is_erased(*id));
+                    // Keep the cached paths of the surviving strokes in page order.
+                    self.ink_cache.retain(|ink| !is_erased(ink.id));
                 }
             }
             Interaction::Lasering => {}

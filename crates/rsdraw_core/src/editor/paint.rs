@@ -3,20 +3,19 @@
 
 //! Painting the canvas: the background, the shapes and the overlays of the tools.
 
-use std::sync::{Arc, Weak};
-
 use imaging::record::Scene;
 use imaging::render::{ImageRenderer as _, RenderSource};
 use imaging::{PaintSink, Painter};
 use kurbo::{Affine, BezPath, Cap, Circle, Join, Line, Point, Rect, Shape as _, Size, Stroke};
 use peniko::Color;
 
+use super::ink::CachedInk;
 use super::input::{Interaction, LASER_LIFETIME};
 use super::select::HandleSet;
 use super::{Editor, Tool, id_membership};
 use crate::camera::Camera;
 use crate::render::{InkPaths, PaintOptions, paint_shape, paint_shape_with_ink};
-use crate::shape::{Shape, ShapeKind};
+use crate::shape::ShapeKind;
 use crate::style::with_opacity;
 use crate::text::draw_layout;
 
@@ -24,33 +23,6 @@ use crate::text::draw_layout;
 const ERASING_OPACITY: f64 = 0.32;
 /// The side of a corner handle in screen pixels.
 const HANDLE_SIZE: f64 = 8.0;
-
-/// A weak reference identifies the exact version of the stroke across edits and undo.
-/// It also prevents reuse of its allocation address until this entry is discarded.
-pub(super) struct CachedInk {
-    source: Weak<Shape>,
-    bounds: Rect,
-    paths: InkPaths,
-}
-
-impl CachedInk {
-    fn new(shape: &Arc<Shape>) -> Self {
-        Self {
-            source: Arc::downgrade(shape),
-            bounds: shape.page_bounds(),
-            paths: InkPaths::default(),
-        }
-    }
-
-    fn at<'a>(entries: &'a mut Vec<Self>, index: usize, shape: &Arc<Shape>) -> &'a mut Self {
-        if entries.len() == index {
-            entries.push(Self::new(shape));
-        } else if entries[index].source.as_ptr() != Arc::as_ptr(shape) {
-            entries[index] = Self::new(shape);
-        }
-        &mut entries[index]
-    }
-}
 
 impl Editor {
     /// Paint the canvas into `painter`, at the size of [`Editor::viewport`].
@@ -185,15 +157,11 @@ impl Editor {
         let mut ink_index = 0;
         for shape in &self.document.pages[self.page].shapes {
             let mut transient = InkPaths::default();
-            let (bounds, paths) = match shape.kind {
-                ShapeKind::Draw { complete: true, .. }
-                | ShapeKind::Highlight { complete: true, .. } => {
-                    let entry = CachedInk::at(&mut self.ink_cache, ink_index, shape);
-                    ink_index += 1;
-                    (entry.bounds, &mut entry.paths)
-                }
-                _ => (shape.page_bounds(), &mut transient),
-            };
+            let (bounds, paths) =
+                match CachedInk::for_shape(&mut self.ink_cache, &mut ink_index, shape) {
+                    Some(entry) => (entry.page_bounds, &mut entry.paths),
+                    None => (shape.page_bounds(), &mut transient),
+                };
             let reach = shape.stroke_width() + 32.0;
             if !visible.overlaps(bounds.inflate(reach, reach)) {
                 // Keep only the inexpensive bounds when this stroke leaves the viewport.

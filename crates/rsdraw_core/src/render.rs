@@ -10,7 +10,7 @@ use peniko::Color;
 use crate::freehand::{StrokeOptions, stroke_path};
 use crate::geo::{self, Outline};
 use crate::label::label_box;
-use crate::shape::{ArrowBody, NOTE_SIZE, Shape, ShapeKind};
+use crate::shape::{ArrowBody, HitPolyline, NOTE_SIZE, Shape, ShapeKind};
 use crate::style::{ArrowHead, DashStyle, FillStyle, Theme, with_opacity};
 use crate::text::TextEngine;
 
@@ -25,16 +25,25 @@ pub struct PaintOptions {
     pub skip_text: bool,
 }
 
-/// Local-space paths of a draw or highlighter stroke, built only when its style needs them.
+/// Local-space ink geometry, built as painting and hit testing need it.
 #[derive(Default)]
 pub(crate) struct InkPaths {
     centerline: Option<BezPath>,
     pressure_outline: Option<BezPath>,
+    hit_polyline: Option<Box<HitPolyline>>,
 }
 
 impl InkPaths {
     fn centerline(&mut self, shape: &Shape) -> &BezPath {
         self.centerline.get_or_insert_with(|| shape.outline_path())
+    }
+
+    pub(crate) fn hits_ink(&mut self, shape: &Shape, point: Point, reach: f64) -> bool {
+        let path = self.centerline.get_or_insert_with(|| shape.outline_path());
+        let polyline = self
+            .hit_polyline
+            .get_or_insert_with(|| Box::new(HitPolyline::new(path)));
+        polyline.touches(point, reach) || (shape.is_filled() && path.contains(point))
     }
 }
 
