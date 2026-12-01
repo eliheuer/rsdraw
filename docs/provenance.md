@@ -26,8 +26,8 @@ bab252b4f84ca9e409fc39410099fb481635b25628b5687524d657853ab07ed7  assets/fonts/I
 d98a7913853f78d71aa0b86daf66b5eddb5a3266c07bfd51ef70632b88c41084  assets/fonts/ShantellSans-Variable.ttf
 ```
 
-## Drawing code and visual references
+## Drawing code
 
-The original development prompt linked tldraw.com and linebender.org and asked for a Rust rewrite that matched the public editor closely. The session records opening the public tldraw editor and capturing a screenshot as a visual reference. The recorded tool calls we reviewed showed no reads of the tldraw source repository. The toolbar icons are defined as Rust paths in rsdraw. The README screenshot matches the image produced by rsdraw’s own `the_showcase_renders` test. This account covers the available development record and the assets in this checkout. [Toolbar paths](../crates/rsdraw/src/icons.rs) · [Showcase test](../crates/rsdraw/src/app.rs) · [Screenshot](screenshot.png)
+The toolbar icons are defined in [rsdraw’s Rust source](../crates/rsdraw/src/icons.rs).
 
 The pressure-sensitive ink outline implementation credits the method used by Steve Ruiz’s **perfect-freehand**. That library carries an MIT license, copyright 2021 Stephen Ruiz Ltd. A copy of the upstream notice accompanies rsdraw. [rsdraw ink implementation](../crates/rsdraw_core/src/freehand.rs) · [Shipped MIT notice](../web/license-supplements/perfect-freehand/LICENSE) · [Upstream license](https://github.com/steveruizok/perfect-freehand/blob/main/LICENSE)

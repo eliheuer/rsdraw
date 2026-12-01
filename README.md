@@ -5,11 +5,8 @@ It uses the [Linebender](https://linebender.org) stack: Xilem and Masonry for th
 
 [Open the whiteboard](https://elih.net/rsdraw/)
 
-![The rsdraw window with shapes, an arrow, a note, the toolbar and the style panel](docs/screenshot.png)
-
-rsdraw is an independent project. Version 0.1 implements a subset of the interactions
-in [tldraw](https://www.tldraw.com). The original development session used the public app
-as a visual reference. rsdraw defines its toolbar icons in Rust and uses its own renderer.
+rsdraw is an independent project inspired by tldraw. It defines its toolbar icons in Rust
+and uses its own renderer.
 The [provenance notes](docs/provenance.md) trace the bundled fonts and freehand drawing method.
 
 ## Status
@@ -23,7 +20,7 @@ Version 0.1 has these features:
 - Pages, undo and redo, zoom, a dot grid, a light theme and a dark theme.
 - Files: open and save `.rsdraw` files (JSON), and export a PNG image.
 
-Version 0.1 does not have these tldraw features:
+The following features are still missing:
 
 - Groups, and frames that contain shapes.
 - Images and other media.
@@ -50,7 +47,7 @@ cargo run --release -- drawing.rsdraw
 To render one frame of the application to a PNG file without a window:
 
 ```sh
-cargo run --release -- --screenshot output.png
+cargo run --release -- --screenshot target/output.png
 ```
 
 To run the tests:

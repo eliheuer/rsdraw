@@ -1477,7 +1477,7 @@ mod tests {
         }
     }
 
-    /// Draws the scene of the README screenshot and writes it to `RSDRAW_PROOF_DIR`.
+    /// Renders the showcase scene and writes it to `RSDRAW_PROOF_DIR`.
     #[test]
     fn the_showcase_renders() {
         use StyleChange as S;
