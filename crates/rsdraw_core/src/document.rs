@@ -44,6 +44,15 @@ impl Page {
             .find(|s| s.id == id)
             .map(Arc::make_mut)
     }
+
+    fn matches_snapshot(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.shapes.len() == other.shapes.len()
+            && self.shapes.iter().zip(&other.shapes).all(|(a, b)| {
+                // A shared allocation still holds the exact shape recorded in history.
+                Arc::ptr_eq(a, b) || **a == **b
+            })
+    }
 }
 
 /// The file format version written by this build.
@@ -119,9 +128,22 @@ pub struct History {
 const HISTORY_LIMIT: usize = 500;
 
 impl History {
+    /// Whether the current drawing matches the newest undo entry, ignoring the ID counter.
+    pub(crate) fn matches_last(&self, document: &Document) -> bool {
+        self.peek().is_some_and(|last| {
+            last.version == document.version
+                && last.pages.len() == document.pages.len()
+                && last
+                    .pages
+                    .iter()
+                    .zip(&document.pages)
+                    .all(|(a, b)| a.matches_snapshot(b))
+        })
+    }
+
     /// Record `document` as the state to return to.
     pub fn push(&mut self, document: &Document, page: usize) {
-        if self.undo.last().is_some_and(|(last, _)| last == document) {
+        if self.matches_last(document) {
             return;
         }
         self.undo.push((document.clone(), page));
@@ -180,5 +202,71 @@ impl History {
     /// True when there is a step to redo.
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::freehand::InkPoint;
+    use crate::shape::ShapeKind;
+
+    fn ink_document() -> Document {
+        let mut document = Document::default();
+        for _ in 0..2 {
+            let id = document.allocate_id();
+            document.pages[0].shapes.push(Arc::new(Shape {
+                id,
+                x: 0.0,
+                y: 0.0,
+                rotation: 0.0,
+                style: Default::default(),
+                seed: 0,
+                kind: ShapeKind::Draw {
+                    points: vec![InkPoint::new(1.0, 2.0)],
+                    closed: false,
+                    complete: true,
+                },
+            }));
+        }
+        document
+    }
+
+    #[test]
+    fn history_checks_detached_shapes_by_value_and_keeps_shared_ink() {
+        let mut document = ink_document();
+        let mut history = History::default();
+        history.push(&document, 0);
+        document.allocate_id();
+        let last = &mut document.pages[0].shapes[1];
+        Arc::make_mut(last);
+        assert!(!Arc::ptr_eq(
+            last,
+            &history.peek().unwrap().pages[0].shapes[1]
+        ));
+        assert!(history.matches_last(&document));
+
+        let edited = Arc::make_mut(&mut document.pages[0].shapes[1]);
+        let ShapeKind::Draw { points, .. } = &mut edited.kind else {
+            unreachable!()
+        };
+        points[0].x = 3.0;
+        assert!(!history.matches_last(&document));
+        history.push(&document, 0);
+        assert_eq!(history.undo.len(), 2);
+        assert!(Arc::ptr_eq(
+            &history.undo[0].0.pages[0].shapes[0],
+            &history.undo[1].0.pages[0].shapes[0],
+        ));
+    }
+
+    #[test]
+    fn history_recognizes_an_unchanged_allocation_with_a_nan() {
+        let mut document = ink_document();
+        Arc::make_mut(&mut document.pages[0].shapes[0]).rotation = f64::NAN;
+        let mut history = History::default();
+        history.push(&document, 0);
+        assert_ne!(&document, history.peek().unwrap());
+        assert!(history.matches_last(&document));
     }
 }

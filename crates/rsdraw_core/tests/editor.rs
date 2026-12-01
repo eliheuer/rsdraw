@@ -7,7 +7,7 @@ use kurbo::{Point, Vec2};
 use rsdraw_core::Editor;
 use rsdraw_core::editor::{Key, Modifiers, PointerButton, StyleChange, Tool};
 use rsdraw_core::geo::GeoKind;
-use rsdraw_core::shape::ShapeKind;
+use rsdraw_core::shape::{ShapeId, ShapeKind};
 use rsdraw_core::style::{ColorName, DashStyle, FillStyle, SizeStyle};
 
 const NONE: Modifiers = Modifiers {
@@ -68,6 +68,115 @@ fn undo_and_redo_restore_the_document() {
     editor.redo();
     editor.redo();
     assert_eq!(editor.current_page().shapes[0].x, 300.0);
+}
+
+fn board_with_sparse_targets() -> (Editor, Vec<ShapeId>) {
+    let mut editor = Editor::new();
+    editor.set_tool(Tool::Geo(GeoKind::Rectangle));
+    drag(&mut editor, (100.0, 100.0), (200.0, 200.0));
+    for _ in 0..40 {
+        editor.paste("Label");
+    }
+    let targets = editor
+        .current_page()
+        .shapes
+        .iter()
+        .step_by(2)
+        .rev()
+        .map(|shape| shape.id)
+        .collect();
+    (editor, targets)
+}
+
+#[test]
+fn nudging_a_sparse_selection_preserves_target_order_and_undo_history() {
+    let (mut editor, mut live) = board_with_sparse_targets();
+    let shapes = editor.current_page().shapes.clone();
+    // A loaded page can contain a later occurrence of the same shape ID.
+    editor.document.pages[0].shapes.push(shapes[0].clone());
+    let before = editor.document.clone();
+    // Public callers can supply repeated IDs and IDs that no longer exist.
+    live.push(live[2]);
+    editor.selection = live.clone();
+    editor.selection.insert(3, ShapeId(u64::MAX));
+    let targets = editor.selection.clone();
+    let delta = Vec2::new(7.0, -4.0);
+    editor.nudge(delta);
+    assert_eq!(editor.selection, targets);
+    for (old, new) in shapes.iter().zip(&editor.current_page().shapes) {
+        let count = live.iter().filter(|&&id| id == old.id).count() as f64;
+        assert_eq!(new.id, old.id);
+        assert_eq!(
+            Point::new(new.x, new.y),
+            Point::new(old.x, old.y) + delta * count
+        );
+    }
+    assert_eq!(editor.current_page().shapes.last(), Some(&shapes[0]));
+    let moved = editor.document.clone();
+    editor.undo();
+    assert_eq!(editor.document, before);
+    assert_eq!(editor.selection, live);
+    editor.selection.insert(1, ShapeId(u64::MAX));
+    editor.redo();
+    assert_eq!(editor.document, moved);
+    assert_eq!(editor.selection, live);
+}
+
+#[test]
+fn cancelling_an_alt_drag_drops_the_copies_from_the_page_and_selection() {
+    let (mut editor, targets) = board_with_sparse_targets();
+    let count = targets.len();
+    editor.selection = targets;
+    let before = editor.document.clone();
+    let start = before.pages[0].shapes[0].page_center();
+    editor.pointer_down(start, PointerButton::Primary, NONE, 1);
+    editor.pointer_move(
+        start + Vec2::new(20.0, 10.0),
+        Modifiers { alt: true, ..NONE },
+    );
+    assert_eq!(
+        editor.current_page().shapes.len(),
+        before.pages[0].shapes.len() + count
+    );
+    assert_eq!(editor.selection.len(), count);
+    editor.key_down(Key::Escape, NONE);
+    assert_eq!(editor.document, before);
+    assert!(editor.selection.is_empty());
+    assert!(!editor.history.can_redo());
+}
+
+#[test]
+fn bulk_styling_includes_the_edited_label_and_resizes_the_selected_text() {
+    let (mut editor, mut targets) = board_with_sparse_targets();
+    let before = editor.document.clone();
+    let shapes = &before.pages[0].shapes;
+    let edited = targets.remove(0);
+    editor.begin_editing(edited, false);
+    editor.selection = targets.clone();
+    editor.apply_style(StyleChange::Size(SizeStyle::Xl));
+    assert_eq!(editor.selection, targets);
+    for (old, new) in shapes.iter().zip(&editor.current_page().shapes) {
+        if targets.contains(&old.id) || old.id == edited {
+            assert_eq!(new.style.size, SizeStyle::Xl);
+            if matches!(new.kind, ShapeKind::Text { .. }) {
+                assert!(new.local_bounds().width() > old.local_bounds().width());
+                assert!(new.local_bounds().height() > old.local_bounds().height());
+            }
+        } else {
+            assert_eq!(new, old);
+        }
+    }
+    editor.selection.push(edited);
+    editor.apply_style(StyleChange::Color(ColorName::Red));
+    editor.key_down(Key::Char('!'), NONE);
+    assert_eq!(editor.shape(edited).unwrap().text(), Some("Label!"));
+    assert_eq!(editor.shape(edited).unwrap().style.color, ColorName::Red);
+    editor.end_editing();
+    let styled = editor.document.clone();
+    editor.undo();
+    assert_eq!(editor.document, before);
+    editor.redo();
+    assert_eq!(editor.document, styled);
 }
 
 #[test]

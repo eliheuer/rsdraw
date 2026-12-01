@@ -16,7 +16,7 @@ pub use self::paint::{rasterize, rasterize_scaled};
 pub use self::select::{Handle, SelectionFrame};
 pub use self::text_edit::TextEdit;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use kurbo::{Point, Rect, Size, Vec2};
@@ -164,13 +164,40 @@ struct ClipboardPayload {
     shapes: Vec<Shape>,
 }
 
-/// Test membership repeatedly during a page traversal. Small selections fit in a
-/// few comparisons without allocating a set.
+const SMALL_ID_LIST: usize = 16;
+
+/// Test membership repeatedly during a page traversal.
 fn id_membership(ids: &[ShapeId]) -> impl Fn(ShapeId) -> bool + '_ {
-    let set = (ids.len() > 16).then(|| ids.iter().copied().collect::<HashSet<_>>());
+    let set = (ids.len() > SMALL_ID_LIST).then(|| ids.iter().copied().collect::<HashSet<_>>());
     move |id| match &set {
         Some(set) => set.contains(&id),
         None => ids.contains(&id),
+    }
+}
+
+/// Resolve a batch in one page scan, storing only requested IDs. Like
+/// `Page::index_of`, keep the first occurrence if the page contains duplicate IDs.
+fn batch_lookup<'p>(
+    page: &'p Page,
+    ids: &[ShapeId],
+) -> impl Fn(ShapeId) -> Option<usize> + use<'p> {
+    let indices = (ids.len() > SMALL_ID_LIST).then(|| {
+        let mut indices: HashMap<_, _> = ids.iter().map(|&id| (id, None)).collect();
+        let mut missing = indices.len();
+        for (index, shape) in page.shapes.iter().enumerate() {
+            if let Some(slot @ None) = indices.get_mut(&shape.id) {
+                *slot = Some(index);
+                missing -= 1;
+                if missing == 0 {
+                    break;
+                }
+            }
+        }
+        indices
+    });
+    move |id| match &indices {
+        Some(indices) => indices.get(&id).copied().flatten(),
+        None => page.index_of(id),
     }
 }
 
@@ -319,16 +346,37 @@ impl Editor {
         change: impl FnOnce(&mut Shape),
     ) {
         self.unsaved = true;
-        let page = &mut self.document.pages[self.page];
+        let page = self.current_page();
         let index = index
             .filter(|&i| page.shapes.get(i).is_some_and(|s| s.id == id))
             .or_else(|| page.index_of(id));
-        if let Some(i) = index {
-            let shape = Arc::make_mut(&mut page.shapes[i]);
-            change(shape);
-            if matches!(shape.kind, ShapeKind::Text { .. }) {
-                refresh_text_size(shape, &mut self.text);
-            }
+        if let Some(index) = index {
+            self.update_at(index, change);
+        }
+    }
+
+    fn update_at(&mut self, index: usize, change: impl FnOnce(&mut Shape)) {
+        let shape = Arc::make_mut(&mut self.document.pages[self.page].shapes[index]);
+        change(shape);
+        refresh_text_size(shape, &mut self.text);
+    }
+
+    /// Resolve the selected IDs before editing their shapes. A style change can
+    /// also target the open text editor after its shape has been deselected.
+    fn update_selection(&mut self, extra: Option<ShapeId>, change: impl Fn(&mut Shape)) {
+        let extra = extra.filter(|id| !self.selection.contains(id));
+        let indices: Vec<_> = self
+            .selection
+            .iter()
+            .copied()
+            .filter_map(batch_lookup(self.current_page(), &self.selection))
+            .collect();
+        self.unsaved = true;
+        for index in indices {
+            self.update_at(index, &change);
+        }
+        if let Some(id) = extra {
+            self.update(id, change);
         }
     }
 
@@ -366,11 +414,7 @@ impl Editor {
     /// Finish a change that began with [`Self::mark`]. A change that changed nothing
     /// leaves no undo step.
     pub(crate) fn commit(&mut self) {
-        if self
-            .history
-            .peek()
-            .is_some_and(|marked| *marked == self.document)
-        {
+        if self.history.matches_last(&self.document) {
             self.history.discard_last();
         }
     }
@@ -395,10 +439,25 @@ impl Editor {
 
     fn after_history_jump(&mut self) {
         self.unsaved = true;
-        let page = &self.document.pages[self.page];
-        self.selection.retain(|id| page.get(*id).is_some());
+        self.retain_live_selection();
         self.hover = None;
         self.erasing.clear();
+    }
+
+    fn retain_live_selection(&mut self) {
+        let page = &self.document.pages[self.page];
+        // Select-all and brush selections normally follow drawing order. A single
+        // forward scan can confirm that every ID survived without building an index.
+        let mut shapes = page.shapes.iter();
+        if self
+            .selection
+            .iter()
+            .all(|id| shapes.any(|shape| shape.id == *id))
+        {
+            return;
+        }
+        let lookup = batch_lookup(page, &self.selection);
+        self.selection.retain(|&id| lookup(id).is_some());
     }
 
     // --- Tools and selection ---
@@ -510,12 +569,10 @@ impl Editor {
             return;
         }
         self.mark();
-        for id in self.selection.clone() {
-            self.update(id, |shape| {
-                shape.x += delta.x;
-                shape.y += delta.y;
-            });
-        }
+        self.update_selection(None, |shape| {
+            shape.x += delta.x;
+            shape.y += delta.y;
+        });
     }
 
     // --- Styles ---
@@ -631,44 +688,37 @@ impl Editor {
             StyleChange::HeadStart(v) => self.arrow_heads.0 = v,
             StyleChange::HeadEnd(v) => self.arrow_heads.1 = v,
         }
-        let mut targets = self.selection.clone();
-        if let Some(edit) = &self.editing
-            && !targets.contains(&edit.shape)
-        {
-            targets.push(edit.shape);
-        }
-        if targets.is_empty() {
+        let editing_id = self.editing.as_ref().map(|edit| edit.shape);
+        if self.selection.is_empty() && editing_id.is_none() {
             return;
         }
         if self.editing.is_none() {
             self.mark();
         }
-        for id in targets {
-            self.update(id, |shape| match change {
-                StyleChange::Color(v) => shape.style.color = v,
-                StyleChange::Opacity(v) => shape.style.opacity = v,
-                StyleChange::Fill(v) => shape.style.fill = v,
-                StyleChange::Dash(v) => shape.style.dash = v,
-                StyleChange::Size(v) => shape.style.size = v,
-                StyleChange::Font(v) => shape.style.font = v,
-                StyleChange::Align(v) => shape.style.align = v,
-                StyleChange::Geo(v) => {
-                    if let ShapeKind::Geo { geo, .. } = &mut shape.kind {
-                        *geo = v;
-                    }
+        self.update_selection(editing_id, |shape| match change {
+            StyleChange::Color(v) => shape.style.color = v,
+            StyleChange::Opacity(v) => shape.style.opacity = v,
+            StyleChange::Fill(v) => shape.style.fill = v,
+            StyleChange::Dash(v) => shape.style.dash = v,
+            StyleChange::Size(v) => shape.style.size = v,
+            StyleChange::Font(v) => shape.style.font = v,
+            StyleChange::Align(v) => shape.style.align = v,
+            StyleChange::Geo(v) => {
+                if let ShapeKind::Geo { geo, .. } = &mut shape.kind {
+                    *geo = v;
                 }
-                StyleChange::HeadStart(v) => {
-                    if let ShapeKind::Arrow { head_start, .. } = &mut shape.kind {
-                        *head_start = v;
-                    }
+            }
+            StyleChange::HeadStart(v) => {
+                if let ShapeKind::Arrow { head_start, .. } = &mut shape.kind {
+                    *head_start = v;
                 }
-                StyleChange::HeadEnd(v) => {
-                    if let ShapeKind::Arrow { head_end, .. } = &mut shape.kind {
-                        *head_end = v;
-                    }
+            }
+            StyleChange::HeadEnd(v) => {
+                if let ShapeKind::Arrow { head_end, .. } = &mut shape.kind {
+                    *head_end = v;
                 }
-            });
-        }
+            }
+        });
         if self.editing.is_some() {
             self.sync_edit_layout();
         } else {

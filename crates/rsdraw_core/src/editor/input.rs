@@ -188,8 +188,7 @@ impl Editor {
                 | Interaction::Creating { .. }
         );
         if edits && self.history.revert(&mut self.document, &mut self.page) {
-            let page = &self.document.pages[self.page];
-            self.selection.retain(|id| page.get(*id).is_some());
+            self.retain_live_selection();
         }
     }
 
@@ -541,9 +540,11 @@ impl Editor {
             Interaction::Brushing { start, initial } => {
                 let rect = Rect::from_points(start, page);
                 self.brush = Some(rect);
+                // Consecutive brush positions usually cover about as many shapes.
+                let mut seen = HashSet::with_capacity(self.selection.len().max(initial.len()));
+                seen.extend(initial.iter().copied());
                 self.selection.clear();
                 self.selection.extend_from_slice(&initial);
-                let mut seen: HashSet<_> = initial.iter().copied().collect();
                 for shape in &self.document.pages[self.page].shapes {
                     if !seen.contains(&shape.id) && shape.intersects_page_rect(rect) {
                         seen.insert(shape.id);
@@ -913,8 +914,9 @@ impl Editor {
                 let erased = std::mem::take(&mut self.erasing);
                 if !erased.is_empty() {
                     self.mark();
-                    self.page_mut().shapes.retain(|s| !erased.contains(&s.id));
-                    self.selection.retain(|id| !erased.contains(id));
+                    let is_erased = super::id_membership(&erased);
+                    self.page_mut().shapes.retain(|s| !is_erased(s.id));
+                    self.selection.retain(|id| !is_erased(*id));
                 }
             }
             Interaction::Lasering => {}

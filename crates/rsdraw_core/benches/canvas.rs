@@ -8,14 +8,20 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use rsdraw_core::Editor;
-use rsdraw_core::editor::{Key, Modifiers, PointerButton};
+use rsdraw_core::document::History;
+use rsdraw_core::editor::{Key, Modifiers, PointerButton, StyleChange};
 use rsdraw_core::freehand::InkPoint;
 use rsdraw_core::geo::GeoKind;
 use rsdraw_core::imaging::Painter;
 use rsdraw_core::imaging::record::Scene;
-use rsdraw_core::kurbo::Point;
+use rsdraw_core::kurbo::{Point, Vec2};
 use rsdraw_core::shape::{Shape, ShapeKind};
-use rsdraw_core::style::{FillStyle, Style};
+use rsdraw_core::style::{ColorName, FillStyle, Style};
+
+fn report(label: &str, mut samples: [f64; 7]) {
+    samples.sort_by(f64::total_cmp);
+    println!("{label}: {:.2} µs/op (median)", samples[samples.len() / 2]);
+}
 
 fn measure(label: &str, iterations: u32, mut operation: impl FnMut()) {
     operation();
@@ -27,8 +33,7 @@ fn measure(label: &str, iterations: u32, mut operation: impl FnMut()) {
         }
         *sample = start.elapsed().as_secs_f64() * 1e6 / f64::from(iterations);
     }
-    samples.sort_by(f64::total_cmp);
-    println!("{label}: {:.2} µs/op (median)", samples[samples.len() / 2]);
+    report(label, samples);
 }
 
 fn add(editor: &mut Editor, x: f64, y: f64, kind: ShapeKind) {
@@ -45,6 +50,131 @@ fn add(editor: &mut Editor, x: f64, y: f64, kind: ShapeKind) {
         seed: id.0 as u32,
         kind,
     }));
+}
+
+fn wave(count: u32) -> Vec<InkPoint> {
+    (0..count)
+        .map(|j| {
+            let x = f64::from(j);
+            InkPoint::new(x, (x / 10.0).sin() * 5.0)
+        })
+        .collect()
+}
+
+fn edit_commands(count: u32, select_all: bool) {
+    let mut board = Editor::new();
+    for i in 0..count {
+        add(
+            &mut board,
+            f64::from(i % 128) * 100.0,
+            f64::from(i / 128) * 70.0,
+            ShapeKind::Geo {
+                geo: GeoKind::Rectangle,
+                w: 90.0,
+                h: 60.0,
+                text: format!("Box {i}"),
+            },
+        );
+    }
+    let last = board.current_page().shapes.last().unwrap().clone();
+    if select_all {
+        board.select_all();
+    } else {
+        board.selection.push(last.id);
+    }
+    let selected = board.selection.len();
+    let original = board.document.clone();
+    let mut samples = [[0.0; 7]; 4];
+    // Warm up once. Restore the same document and empty history outside each timed cycle.
+    for run in 0..=7 {
+        board.document = original.clone();
+        board.history = History::default();
+        let start = Instant::now();
+        board.nudge(Vec2::new(1.0, 0.0));
+        let nudged = Instant::now();
+        board.apply_style(StyleChange::Color(ColorName::Blue));
+        let recolored = Instant::now();
+        board.undo();
+        let undone = Instant::now();
+        assert_eq!(
+            board.current_page().shapes.last().unwrap().style.color,
+            last.style.color
+        );
+        let start_redo = Instant::now();
+        board.redo();
+        let redone = Instant::now();
+        let edited = board.current_page().shapes.last().unwrap();
+        assert_eq!(edited.x, last.x + 1.0);
+        assert_eq!(edited.style.color, ColorName::Blue);
+        assert_eq!(board.selection.len(), selected);
+        if run > 0 {
+            let times = [
+                nudged - start,
+                recolored - nudged,
+                undone - recolored,
+                redone - start_redo,
+            ];
+            for (row, time) in samples.iter_mut().zip(times) {
+                row[run - 1] = time.as_secs_f64() * 1e6;
+            }
+        }
+    }
+    for (action, times) in ["Nudge", "Recolor", "Undo recolor", "Redo recolor"]
+        .into_iter()
+        .zip(samples)
+    {
+        report(
+            &format!("{action} ({selected} selected of {count} rectangles)"),
+            times,
+        );
+    }
+}
+
+fn recolor_above_ink() {
+    let mut board = Editor::new();
+    let points = wave(1024);
+    for i in 0..1024 {
+        add(
+            &mut board,
+            0.0,
+            f64::from(i) * 15.0,
+            ShapeKind::Draw {
+                points: points.clone(),
+                closed: false,
+                complete: true,
+            },
+        );
+    }
+    add(
+        &mut board,
+        0.0,
+        0.0,
+        ShapeKind::Geo {
+            geo: GeoKind::Rectangle,
+            w: 90.0,
+            h: 60.0,
+            text: String::new(),
+        },
+    );
+    let id = board.current_page().shapes.last().unwrap().id;
+    board.selection.push(id);
+    let mut color = ColorName::Blue;
+    measure(
+        "Recolor a rectangle above 1,024 unchanged 1,024-point strokes",
+        32,
+        || {
+            board.apply_style(StyleChange::Color(color));
+            color = if color == ColorName::Blue {
+                ColorName::Red
+            } else {
+                ColorName::Blue
+            };
+        },
+    );
+    assert_eq!(
+        board.current_page().shapes.last().unwrap().style.color,
+        ColorName::Blue
+    );
 }
 
 fn main() {
@@ -95,18 +225,12 @@ fn main() {
 
     let mut ink = Editor::new();
     for i in 0..200 {
-        let points = (0..256)
-            .map(|j| {
-                let x = f64::from(j);
-                InkPoint::new(x, (x / 10.0).sin() * 5.0)
-            })
-            .collect();
         add(
             &mut ink,
             f64::from(i % 4) * 275.0,
             8.0 + f64::from(i / 4) * 15.0,
             ShapeKind::Draw {
-                points,
+                points: wave(256),
                 closed: false,
                 complete: true,
             },
@@ -135,4 +259,8 @@ fn main() {
             black_box(text.key_down(Key::Right, mods));
         },
     );
+    edit_commands(4096, true);
+    edit_commands(16384, true);
+    edit_commands(16384, false);
+    recolor_above_ink();
 }
