@@ -283,7 +283,7 @@ impl Default for Style {
 pub const OPACITY_STEPS: [f64; 5] = [0.1, 0.25, 0.5, 0.75, 1.0];
 
 /// The color values of one named color in one theme.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ColorSet {
     /// The stroke and text color, and the color of a full fill.
     pub solid: Color,
@@ -298,7 +298,7 @@ pub struct ColorSet {
 }
 
 /// The canvas colors of a theme.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
     /// True for the dark theme.
     pub dark: bool,

@@ -5,15 +5,32 @@
 
 use std::sync::Arc;
 
+use kurbo::Point;
 use serde::{Deserialize, Serialize};
 
 use crate::shape::{Shape, ShapeId};
+
+/// A connection from an arrow endpoint to a normalized point inside another shape.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ArrowBinding {
+    /// Identity of the connector.
+    pub arrow: ShapeId,
+    /// True for the tip, false for the tail.
+    pub end: bool,
+    /// Identity of the attached shape on the same page.
+    pub target: ShapeId,
+    /// Position relative to the target’s local bounding rectangle, from zero to one.
+    pub anchor: Point,
+}
 
 /// One page. Shapes are stored from back to front.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Page {
     /// The name shown in the page menu.
     pub name: String,
+    /// Arrow endpoint attachments on this page.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bindings: Vec<ArrowBinding>,
     /// The shapes, from back to front.
     pub shapes: Vec<Arc<Shape>>,
 }
@@ -24,6 +41,7 @@ impl Page {
         Self {
             name: name.into(),
             shapes: Vec::new(),
+            bindings: Vec::new(),
         }
     }
 
@@ -47,6 +65,7 @@ impl Page {
 
     fn matches_snapshot(&self, other: &Self) -> bool {
         self.name == other.name
+            && self.bindings == other.bindings
             && self.shapes.len() == other.shapes.len()
             && self.shapes.iter().zip(&other.shapes).all(|(a, b)| {
                 // A shared allocation still holds the exact shape recorded in history.

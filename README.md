@@ -7,8 +7,8 @@ It uses the [Linebender](https://linebender.org) stack: Xilem and Masonry for th
 
 ![The rsdraw window with shapes, an arrow, a note, the toolbar and the style panel](docs/screenshot.png)
 
-Version 0.1 copies the tools and the behavior of [tldraw](https://www.tldraw.com).
-The code is new.
+Version 0.1 implements a subset of the tools and interactions in [tldraw](https://www.tldraw.com)
+in Rust. The original implementation used the public app as a visual reference.
 This repository contains no tldraw source code, icons or other assets.
 
 ## Status
@@ -18,12 +18,12 @@ Version 0.1 has these features:
 - Tools: select, hand, draw, eraser, arrow, text, note, 20 geometric shapes, line, highlight, frame and laser.
 - Selection: move, resize, rotate, brush selection, duplicate, drawing order, copy and paste.
 - Styles: 12 colors, opacity, 5 fills, 4 dash styles, 4 sizes, 4 fonts, text alignment and 6 arrowheads.
+- Arrow endpoints attach to geometric shapes, notes, text and frame edges, and follow edits to their targets.
 - Pages, undo and redo, zoom, a dot grid, a light theme and a dark theme.
 - Files: open and save `.rsdraw` files (JSON), and export a PNG image.
 
 Version 0.1 does not have these tldraw features:
 
-- Arrows that stay attached to shapes.
 - Groups, and frames that contain shapes.
 - Images and other media.
 - Snapping and alignment commands.
@@ -93,6 +93,7 @@ local server running. The renderer test needs a browser with working WebGPU and 
 Use `node web/bench-shadows.cjs <baseline-url> <candidate-url>` to compare CPU panning
 on a five-shape board and a page of 24 overlapping sticky notes. It reports median and
 95th-percentile paint time at 1× and 2× pixel density.
+Add `--ink` to compare WebGPU and WebGL2 pans on a page of 400 finished strokes.
 
 ## Structure
 

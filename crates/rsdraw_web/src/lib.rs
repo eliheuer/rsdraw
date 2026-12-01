@@ -9,6 +9,7 @@
 mod app;
 #[path = "../../rsdraw/src/icons.rs"]
 mod icons;
+mod pan_cache;
 mod platform;
 mod renderer;
 mod shadows;
@@ -84,6 +85,10 @@ impl WebApp {
     pub(crate) fn scene(&mut self, dpr: f64) -> Scene {
         let mut frame = Scene::new();
         self.app.paint(&mut Painter::new(&mut frame));
+        Self::scale_scene(frame, dpr)
+    }
+
+    fn scale_scene(frame: Scene, dpr: f64) -> Scene {
         if dpr == 1.0 {
             return frame;
         }

@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use rsdraw_core::editor::rasterize;
-use rsdraw_core::imaging::record::{Glyph, Scene, replay};
+use rsdraw_core::imaging::record::{Glyph, Scene, replay, replay_transformed};
 use rsdraw_core::imaging::{
     BlurredRoundedRect, ClipRef, Composite, FillRef, GlyphRunRef, GroupRef, PaintSink, StrokeRef,
 };
@@ -38,14 +38,20 @@ impl ShadowCache {
         );
     }
 
-    pub(crate) fn replay_hybrid(&mut self, scene: &Scene, sink: &mut dyn PaintSink) {
-        replay(
+    pub(crate) fn replay_hybrid(
+        &mut self,
+        scene: &Scene,
+        sink: &mut dyn PaintSink,
+        transform: Affine,
+    ) {
+        replay_transformed(
             scene,
             &mut ShadowSink {
                 sink,
                 cache: self,
                 backend: Backend::Hybrid,
             },
+            transform,
         );
     }
 

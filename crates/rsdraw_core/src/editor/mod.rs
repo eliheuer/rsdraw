@@ -6,6 +6,7 @@
 //! This file holds the state and the commands. The sibling files hold one concern each:
 //! pointer and keyboard input, the selection frame, text editing and painting.
 
+mod bindings;
 mod ink;
 mod input;
 mod paint;
@@ -25,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use self::input::Interaction;
 use crate::camera::Camera;
-use crate::document::{Document, History, Page};
+use crate::document::{ArrowBinding, Document, History, Page};
 use crate::geo::GeoKind;
 use crate::label::refresh_text_size;
 use crate::shape::{Shape, ShapeId, ShapeKind, bounds_of};
@@ -162,6 +163,8 @@ pub enum StyleChange {
 #[derive(Serialize, Deserialize)]
 struct ClipboardPayload {
     rsdraw_clipboard: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bindings: Vec<ArrowBinding>,
     shapes: Vec<Shape>,
 }
 
@@ -228,6 +231,7 @@ pub struct Editor {
     /// Fonts and text layout.
     pub text: TextEngine,
     ink_cache: Vec<ink::CachedInk>,
+    visible_ink_points: usize,
     /// The size of the canvas in screen pixels.
     pub viewport: Size,
     pub(crate) interaction: Interaction,
@@ -274,6 +278,7 @@ impl Editor {
             history: History::default(),
             text: TextEngine::new(),
             ink_cache: Vec::new(),
+            visible_ink_points: 0,
             viewport: Size::new(1280.0, 800.0),
             interaction: Interaction::Idle,
             pointer: Point::ZERO,
@@ -360,6 +365,8 @@ impl Editor {
         let shape = Arc::make_mut(&mut self.document.pages[self.page].shapes[index]);
         change(shape);
         refresh_text_size(shape, &mut self.text);
+        let id = shape.id;
+        self.page_mut().sync_bindings(Some(id));
     }
 
     /// Resolve the selected IDs before editing their shapes. A style change can
@@ -497,19 +504,36 @@ impl Editor {
         let selection = std::mem::take(&mut self.selection);
         let selected = id_membership(&selection);
         self.page_mut().shapes.retain(|s| !selected(s.id));
+        self.page_mut()
+            .bindings
+            .retain(|b| !selected(b.arrow) && !selected(b.target));
         self.hover = None;
     }
 
     /// Copy `shapes` into the page with new identities, moved by `offset`, and select
     /// the copies.
-    fn insert_copies(&mut self, shapes: Vec<Shape>, offset: Vec2) {
+    fn insert_copies(&mut self, shapes: Vec<Shape>, bindings: Vec<ArrowBinding>, offset: Vec2) {
         let mut ids = Vec::new();
+        let mut mapping = HashMap::new();
         for mut shape in shapes {
+            let old = shape.id;
             shape.id = self.document.allocate_id();
+            if !bindings.is_empty() {
+                mapping.insert(old, shape.id);
+            }
             shape.x += offset.x;
             shape.y += offset.y;
             ids.push(self.add_shape(shape));
         }
+        self.page_mut()
+            .bindings
+            .extend(bindings.into_iter().filter_map(|b| {
+                Some(ArrowBinding {
+                    arrow: *mapping.get(&b.arrow)?,
+                    target: *mapping.get(&b.target)?,
+                    ..b
+                })
+            }));
         self.selection = ids;
     }
 
@@ -521,7 +545,7 @@ impl Editor {
         self.end_editing();
         self.mark();
         let shapes: Vec<Shape> = self.selected_shapes().into_iter().cloned().collect();
-        self.insert_copies(shapes, Vec2::new(20.0, 20.0));
+        self.insert_copies(shapes, self.selected_bindings(), Vec2::new(20.0, 20.0));
     }
 
     /// Change the drawing order of the selection.
@@ -570,6 +594,9 @@ impl Editor {
             return;
         }
         self.mark();
+        if delta != Vec2::ZERO {
+            self.detach_stationary_targets();
+        }
         self.update_selection(None, |shape| {
             shape.x += delta.x;
             shape.y += delta.y;
@@ -729,6 +756,19 @@ impl Editor {
 
     // --- Clipboard ---
 
+    fn selected_bindings(&self) -> Vec<ArrowBinding> {
+        if self.current_page().bindings.is_empty() {
+            return Vec::new();
+        }
+        let selected = id_membership(&self.selection);
+        self.current_page()
+            .bindings
+            .iter()
+            .copied()
+            .filter(|b| selected(b.arrow) && selected(b.target))
+            .collect()
+    }
+
     /// The selected shapes as clipboard text, or the selected text while editing.
     pub fn copy(&self) -> Option<String> {
         if let Some(edit) = &self.editing {
@@ -740,6 +780,7 @@ impl Editor {
         }
         serde_json::to_string(&ClipboardPayload {
             rsdraw_clipboard: 1,
+            bindings: self.selected_bindings(),
             shapes,
         })
         .ok()
@@ -778,7 +819,7 @@ impl Editor {
             } else {
                 target - bounds.center()
             };
-            self.insert_copies(payload.shapes, offset);
+            self.insert_copies(payload.shapes, payload.bindings, offset);
             return;
         }
         let text = clipboard.trim_end();
@@ -923,6 +964,7 @@ impl Editor {
                     refresh_text_size(Arc::make_mut(shape), &mut self.text);
                 }
             }
+            page.sync_bindings(None);
         }
         self.zoom_to_fit();
     }

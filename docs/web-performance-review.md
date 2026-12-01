@@ -2,7 +2,7 @@
 
 December 1, 2026. The release under test is [c36ad5d](https://github.com/eliheuer/rsdraw/commit/c36ad5d18b5270672959845b6da8eac9e2774a7e). The production editor and the local test server served identical WebAssembly. [Live editor](https://elih.net/rsdraw/)
 
-The [fourth pass](#fourth-pass-measurements) measures CPU shadow caching against that release. The [fifth pass](#fifth-pass-startup) measures the impact of a smaller WASM download against the fourth pass.
+The [fourth pass](#fourth-pass-measurements) measures CPU shadow caching against that release. The [fifth pass](#fifth-pass-startup) measures the impact of a smaller WASM download. The [sixth pass](#sixth-pass-gpu-panning) measures the cost of translating a finished ink page in both GPU renderers.
 
 ## Findings
 
@@ -177,4 +177,34 @@ Build both variants into separate directories and run the benchmark with the sam
 python3 web/build.py --keep-names --out-dir target/web-with-names
 python3 web/build.py --out-dir target/web-stripped
 RSDRAW_CHROMIUM_CHANNEL=chrome node web/bench-startup.cjs target/web-with-names target/web-stripped
+```
+
+## Sixth-pass GPU panning
+
+The baseline is the published [fifth-pass build](https://github.com/eliheuer/rsdraw/commit/42cb1e5). Both builds loaded the same 400 completed pressure strokes, totaling 409,600 input points. Timings cover the main-thread renderer call through submission. Headless Chrome ran on an M4 Pro at a 1,024 × 768 CSS viewport.
+
+When panning a page with at least 8,192 visible finished ink points, the GPU presenter can retain a document layer with a 64-device-pixel margin. A whole-pixel pan within the margin reuses the rendered pixels. For fractional movement on eligible scenes, it replays the recorded vector geometry at the exact offset to keep edges sharp. Selection handles, eraser feedback and toolbars stay responsive. Zoom, edits, theme changes and renderer loss invalidate the cached content.
+
+The two GPU textures together are capped at 48 MiB. The presenter retains vectors for flat solid-paint scenes with at most 8,192 commands and 200,000 path elements. More complex scenes can still use the whole-pixel layer and render normally at fractional offsets. The initial pan and pans that cross the margin pay the cost of filling the layer.
+
+Across three alternating trials per renderer and pixel density, both builds sustained about 60 paint callbacks per second. The table gives main-thread paint time in milliseconds. The 2× tests used a 2,048 × 1,457 backing canvas.
+
+| Dense page workload | WebGPU, fifth → sixth | WebGL2, fifth → sixth |
+|---|---:|---:|
+| Whole-pixel pan, 1× median | 5.4 → 1.0 | 5.3 → 0.9 |
+| Whole-pixel pan, 2× median | 6.9 → 1.2 | 6.5 → 1.0 |
+| Fractional wheel pan, 2× median | 7.2 → 6.8 | 6.9 → 6.4 |
+| First pan, 2× median | 7.0 → 8.7 | 6.8 → 10.1 |
+| Long pan crossing the margin, 2× median | 7.1 → 1.6 | 6.8 → 1.3 |
+| Long pan crossing the margin, 2× p95 | 7.3 → 8.1 | 7.0 → 7.6 |
+| Continuous zoom, 2× median | 8.1 → 8.1 | 7.5 → 7.5 |
+
+Hardware timestamps over 32 warmed paints per backend showed a smaller decrease on the GPU itself. At 2×, median WebGPU render-pass time fell from 0.92 to 0.59 ms, and the WebGL2 frame command stream fell from 2.63 to 2.29 ms. The WebGPU timer excludes uploads and presentation.
+
+Across 40 Retina captures covering both GPU backends, all 108,426,816 pixels matched the fifth pass within two levels per channel. The comparisons included fractional translation, pan refills, zoom, edits, undo and resize.
+
+To repeat the pan comparison, serve both release builds and pass their URLs to the browser benchmark.
+
+```sh
+RSDRAW_CHROMIUM_CHANNEL=chrome node web/bench-shadows.cjs http://127.0.0.1:8806/baseline/ http://127.0.0.1:8806/candidate/ --ink
 ```

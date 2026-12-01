@@ -14,17 +14,21 @@ async function main() {
   url.searchParams.set('renderer', renderer);
   const browser = await browserType.launch(engine === 'chromium' ? {channel: process.env.RSDRAW_CHROMIUM_CHANNEL} : {});
   try {
-    const page = await browser.newPage({viewport: {width: 1000, height: 720}});
     const errors = [];
-    page.on('pageerror', error => errors.push(String(error)));
-    page.on('dialog', dialog => dialog.accept());
-    await page.goto(url.href);
-    await page.locator('#board canvas').waitFor();
-    await page.locator('#loader').waitFor({state: 'hidden'});
-    const active = (await page.locator('#renderer').innerText()).toLowerCase();
-    assert(['cpu', 'webgl2', 'webgpu'].includes(active));
-    if (renderer !== 'auto') assert.equal(active, renderer);
-
+    async function openEditor() {
+      const page = await browser.newPage({viewport: {width: 1000, height: 720}});
+      page.on('pageerror', error => errors.push(String(error)));
+      page.on('dialog', dialog => dialog.accept());
+      await page.goto(url.href);
+      await page.locator('#board canvas').waitFor();
+      await page.locator('#loader').waitFor({state: 'hidden'});
+      const active = (await page.locator('#renderer').innerText()).toLowerCase();
+      assert(['cpu', 'webgl2', 'webgpu'].includes(active));
+      if (renderer !== 'auto') assert.equal(active, renderer);
+      return page;
+    }
+    let page = await openEditor();
+    const active = await page.locator('#renderer').innerText();
     const shortcut = process.platform === 'darwin' ? 'Meta' : 'Control';
     async function save() {
       const downloading = page.waitForEvent('download');
@@ -75,8 +79,29 @@ async function main() {
     await page.keyboard.press('r');
     await drag(80, 260, 180, 390);
     assert.equal((await save()).pages[0].shapes.length, 4);
+    // Isolate the connector proof from the preceding file-transfer sequence.
+    await page.close();
+    page = await openEditor();
+    await page.keyboard.press('r');
+    await drag(180, 200, 280, 300);
+    await page.keyboard.press('r');
+    await drag(450, 200, 550, 300);
+    await page.keyboard.press('a');
+    await drag(230, 250, 500, 250);
+    const connected = (await save()).pages[0];
+    const [left, right, arrow] = connected.shapes;
+    assert.equal(arrow.kind.type, 'arrow');
+    assert.deepEqual(connected.bindings.map(b => b.target), [left.id, right.id]);
+    await page.keyboard.press('v');
+    await drag(180, 240, 220, 260);
+    const moved = (await save()).pages[0];
+    assert.notDeepEqual(moved.shapes[0], left);
+    assert.notDeepEqual(moved.shapes[2].kind.start, arrow.kind.start);
+    assert.deepEqual(moved.bindings, connected.bindings);
+    await page.keyboard.press(shortcut + '+z');
+    assert.deepEqual((await save()).pages[0], connected);
     assert.deepEqual(errors, []);
-    console.log(`Passed browser input, text, eraser, history, files, PNG and narrow-viewport checks on ${engine} ${browser.version()} (${active}).`);
+    console.log(`Passed browser input, text, eraser, history, files, PNG, narrow-viewport and arrow-binding checks on ${engine} ${browser.version()} (${active}).`);
   } finally { await browser.close(); }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

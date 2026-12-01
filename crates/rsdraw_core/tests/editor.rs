@@ -523,3 +523,160 @@ fn a_sample_page_renders() {
             .expect("the dark proof image is written");
     }
 }
+
+fn connected_board() -> Editor {
+    let mut editor = Editor::new();
+    for x in [100., 400.] {
+        editor.set_tool(Tool::Geo(GeoKind::Rectangle));
+        drag(&mut editor, (x, 100.), (x + 100., 200.));
+    }
+    editor.set_tool(Tool::Arrow);
+    drag(&mut editor, (150., 150.), (450., 150.));
+    editor
+}
+
+fn endpoints(editor: &Editor) -> [Point; 2] {
+    let arrow = &editor.current_page().shapes[2];
+    let ShapeKind::Arrow { start, end, .. } = arrow.kind else {
+        panic!("expected arrow")
+    };
+    [arrow.transform() * start, arrow.transform() * end]
+}
+
+#[test]
+fn bound_arrows_follow_target_move_resize_history_and_file_roundtrip() {
+    let mut editor = connected_board();
+    assert_eq!(editor.current_page().bindings.len(), 2);
+    assert_eq!(
+        endpoints(&editor),
+        [Point::new(200., 150.), Point::new(400., 150.)]
+    );
+    let first = editor.current_page().shapes[0].id;
+    editor.selection = vec![first];
+    editor.nudge(Vec2::new(50., 0.));
+    assert_eq!(endpoints(&editor)[0], Point::new(250., 150.));
+    drag(&mut editor, (250., 200.), (290., 200.));
+    assert_eq!(endpoints(&editor)[0], Point::new(290., 150.));
+    editor.undo();
+    assert_eq!(endpoints(&editor)[0], Point::new(250., 150.));
+    editor.redo();
+    let saved = editor.document.to_json();
+    editor.load(rsdraw_core::document::Document::from_json(&saved).unwrap());
+    assert_eq!(endpoints(&editor)[0], Point::new(290., 150.));
+    editor.selection = vec![first];
+    editor.delete_selection();
+    assert_eq!(editor.current_page().bindings.len(), 1);
+    editor.undo();
+    assert_eq!(editor.current_page().bindings.len(), 2);
+}
+
+#[test]
+fn copied_connections_only_follow_targets_in_the_same_copy() {
+    let mut editor = connected_board();
+    editor.select_all();
+    let clipboard = editor.copy().unwrap();
+    editor.paste(&clipboard);
+    let ids = editor.selection.clone();
+    assert_eq!(editor.current_page().bindings.len(), 4);
+    for b in &editor.current_page().bindings[2..] {
+        assert!(ids.contains(&b.arrow) && ids.contains(&b.target));
+    }
+    editor.selection = vec![ids[2]];
+    editor.duplicate_selection();
+    assert_eq!(editor.current_page().bindings.len(), 4);
+}
+
+#[test]
+fn dragging_an_endpoint_to_empty_space_detaches_it() {
+    let mut editor = connected_board();
+    drag(&mut editor, (400., 150.), (350., 230.));
+    assert_eq!(editor.current_page().bindings.len(), 1);
+    assert_eq!(endpoints(&editor)[1], Point::new(350., 230.));
+    let id = editor.current_page().shapes[1].id;
+    editor.selection = vec![id];
+    editor.nudge(Vec2::new(50., 0.));
+    assert_eq!(endpoints(&editor)[1], Point::new(350., 230.));
+}
+
+#[test]
+fn moving_a_bound_arrow_alone_detaches_it_but_moving_the_diagram_keeps_connections() {
+    let mut editor = connected_board();
+    let old = endpoints(&editor);
+    let delta = Vec2::new(30., 20.);
+    editor.select_all();
+    editor.nudge(delta);
+    assert_eq!(editor.current_page().bindings.len(), 2);
+    assert_eq!(endpoints(&editor), [old[0] + delta, old[1] + delta]);
+    editor.selection = vec![editor.current_page().shapes[2].id];
+    editor.nudge(delta);
+    assert!(editor.current_page().bindings.is_empty());
+    assert_eq!(
+        endpoints(&editor),
+        [old[0] + delta + delta, old[1] + delta + delta]
+    );
+    editor.undo();
+    assert_eq!(editor.current_page().bindings.len(), 2);
+}
+
+#[test]
+fn an_endpoint_can_reattach_to_a_different_target() {
+    let mut editor = connected_board();
+    editor.set_tool(Tool::Geo(GeoKind::Ellipse));
+    drag(&mut editor, (400., 300.), (500., 400.));
+    let target = editor.current_page().shapes[3].id;
+    editor.selection = vec![editor.current_page().shapes[2].id];
+    drag(&mut editor, (400., 150.), (450., 350.));
+    let binding = editor
+        .current_page()
+        .bindings
+        .iter()
+        .find(|b| b.end)
+        .unwrap();
+    assert_eq!(binding.target, target);
+    assert!((endpoints(&editor)[1].distance(Point::new(450., 350.)) - 50.).abs() < 0.1);
+}
+
+#[test]
+fn bindings_follow_group_resize_rotation_and_rotated_ellipse_outlines() {
+    let mut editor = connected_board();
+    editor.select_all();
+    let before = editor.document.clone();
+    drag(&mut editor, (500., 200.), (700., 300.));
+    assert_eq!(
+        endpoints(&editor),
+        [Point::new(250., 200.), Point::new(550., 200.)]
+    );
+    editor.undo();
+    assert_eq!(editor.document, before);
+    drag(&mut editor, (510., 210.), (240., 360.));
+    let [a, b] = endpoints(&editor);
+    assert!(a.distance(Point::new(300., 50.)) < 1e-8);
+    assert!(b.distance(Point::new(300., 250.)) < 1e-8);
+    editor.undo();
+    assert_eq!(editor.document, before);
+
+    // Rotate just the wide ellipse: the fixed arrow now meets its short axis.
+    let mut editor = Editor::new();
+    editor.set_tool(Tool::Geo(GeoKind::Ellipse));
+    drag(&mut editor, (400., 100.), (600., 200.));
+    let target = editor.selection[0];
+    editor.set_tool(Tool::Arrow);
+    drag(&mut editor, (120., 150.), (500., 150.));
+    let tip = |editor: &Editor| {
+        let arrow = &editor.current_page().shapes[1];
+        let ShapeKind::Arrow { end, .. } = arrow.kind else {
+            unreachable!()
+        };
+        arrow.transform() * end
+    };
+    assert!(tip(&editor).distance(Point::new(400., 150.)) < 1e-8);
+    editor.selection = vec![target];
+    let before = editor.document.clone();
+    drag(&mut editor, (611., 212.), (438., 261.));
+    assert!(tip(&editor).distance(Point::new(450., 150.)) < 1e-8);
+    let rotated = editor.document.clone();
+    editor.undo();
+    assert_eq!(editor.document, before);
+    editor.redo();
+    assert_eq!(editor.document, rotated);
+}

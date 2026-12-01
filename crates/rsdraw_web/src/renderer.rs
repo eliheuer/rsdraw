@@ -7,8 +7,16 @@ use imaging_vello_hybrid::{VelloHybridRenderer, VelloHybridSceneSink};
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
-use crate::WebApp;
 use crate::shadows::ShadowCache;
+use crate::{
+    WebApp,
+    pan_cache::{self, BORDER, PanCache},
+};
+use rsdraw_core::{
+    camera::Camera,
+    imaging::{Painter, record::Scene},
+    kurbo::{Affine, Size, Vec2},
+};
 
 #[wasm_bindgen(
     inline_js = "export function notifyLoss(generation) { queueMicrotask(() => window.dispatchEvent(new CustomEvent('rsdraw-device-lost', {detail: generation}))); }"
@@ -27,6 +35,9 @@ pub struct GpuPresenter {
     hybrid: VelloHybridRenderer,
     native: vello_hybrid::Scene,
     shadows: ShadowCache,
+    pan: Option<PanCache>,
+    previous: Option<(Camera, f64)>,
+    queue: wgpu::Queue,
 }
 
 #[wasm_bindgen]
@@ -80,7 +91,7 @@ impl GpuPresenter {
         if backends == wgpu::Backends::BROWSER_WEBGPU {
             device.set_device_lost_callback(move |_, _| notify_loss(generation));
         }
-        let hybrid = VelloHybridRenderer::new(device.clone(), queue);
+        let hybrid = VelloHybridRenderer::new(device.clone(), queue.clone());
         surface.configure(&device, &config);
         Ok(Self {
             surface,
@@ -89,6 +100,9 @@ impl GpuPresenter {
             hybrid,
             native: vello_hybrid::Scene::new(1, 1),
             shadows: ShadowCache::default(),
+            pan: None,
+            previous: None,
+            queue,
         })
     }
 
@@ -115,6 +129,8 @@ impl GpuPresenter {
             ));
         }
         if (width, height) != (self.config.width, self.config.height) {
+            self.pan = None;
+            self.previous = None;
             self.config.width = width;
             self.config.height = height;
             self.surface.configure(&self.device, &self.config);
@@ -123,14 +139,128 @@ impl GpuPresenter {
             self.native.reset();
         }
         let frame = self.surface.get_current_texture()?;
-        let scene = app.scene(dpr);
-        let mut sink = VelloHybridSceneSink::with_renderer(&mut self.native, &mut self.hybrid);
-        self.shadows.replay_hybrid(&scene, &mut sink);
-        sink.finish()?;
         let view = frame.texture.create_view(&Default::default());
-        self.hybrid
-            .render_to_texture_view(&self.native, &view, width, height)?;
+        let editor = &app.app.editor;
+        let camera = editor.camera();
+        let moved = self
+            .previous
+            .replace((camera, dpr))
+            .is_some_and(|(old, scale)| {
+                old.zoom == camera.zoom && old.origin != camera.origin && scale == dpr
+            });
+        let stable = editor.editing.is_none() && editor.erasing.is_empty();
+        let valid = stable
+            && self
+                .pan
+                .as_ref()
+                .is_some_and(|cache| cache.valid(editor, dpr));
+        let mut offset = valid.then(|| self.pan.as_ref().unwrap().displacement(camera));
+        let outside = offset.is_none_or(|d| d.iter().any(|x| x.abs() > f64::from(BORDER)));
+        if outside {
+            offset = None;
+            if moved && stable && pan_cache::worthwhile(editor, width, height, self.max_dimension())
+            {
+                let cache = self.pan.get_or_insert_with(|| {
+                    PanCache::new(&self.device, width, height, self.config.format, editor, dpr)
+                });
+                let mut padded = camera;
+                padded.origin -= Vec2::new(1.0, 1.0) * (f64::from(BORDER) / (dpr * camera.zoom));
+                let (w, h) = (width + 2 * BORDER, height + 2 * BORDER);
+                let mut page = Scene::new();
+                app.app.editor.paint_page(
+                    &mut Painter::new(&mut page),
+                    padded,
+                    Size::new(f64::from(w) / dpr, f64::from(h) / dpr),
+                );
+                let mut native = vello_hybrid::Scene::new(w as u16, h as u16);
+                let page = WebApp::scale_scene(page, dpr);
+                render(
+                    &mut self.hybrid,
+                    &mut self.shadows,
+                    &mut native,
+                    None,
+                    &page,
+                    &cache.page,
+                    w,
+                    h,
+                )?;
+                cache.remember(&app.app.editor, dpr, page);
+                offset = Some([0.0, 0.0]);
+            } else if !valid {
+                self.pan = None;
+            }
+        }
+        if let Some((cache, delta)) = self
+            .pan
+            .as_ref()
+            .zip(offset)
+            .filter(|(cache, d)| integral(*d) || cache.geometry.is_some())
+        {
+            let mut overlay = Scene::new();
+            let mut painter = Painter::new(&mut overlay);
+            app.app.editor.paint_overlays(&mut painter);
+            app.app.paint_chrome(&mut painter);
+            let mut prefix = None;
+            let target = if integral(delta) {
+                &cache.overlays
+            } else {
+                let translate = Affine::translate((
+                    -f64::from(BORDER) - delta[0],
+                    -f64::from(BORDER) - delta[1],
+                ));
+                prefix = cache.geometry.as_ref().map(|scene| (scene, translate));
+                &view
+            };
+            render(
+                &mut self.hybrid,
+                &mut self.shadows,
+                &mut self.native,
+                prefix,
+                &WebApp::scale_scene(overlay, dpr),
+                target,
+                width,
+                height,
+            )?;
+            if integral(delta) {
+                cache.composite(&self.device, &self.queue, &view, delta);
+            }
+        } else {
+            render(
+                &mut self.hybrid,
+                &mut self.shadows,
+                &mut self.native,
+                None,
+                &app.scene(dpr),
+                &view,
+                width,
+                height,
+            )?;
+        }
         frame.present();
         Ok(())
     }
+}
+
+fn integral(offset: [f64; 2]) -> bool {
+    offset.iter().all(|v| (v - v.round()).abs() < 1e-6)
+}
+
+fn render(
+    hybrid: &mut VelloHybridRenderer,
+    shadows: &mut ShadowCache,
+    native: &mut vello_hybrid::Scene,
+    prefix: Option<(&Scene, Affine)>,
+    scene: &Scene,
+    view: &wgpu::TextureView,
+    width: u32,
+    height: u32,
+) -> Result<(), JsError> {
+    let mut sink = VelloHybridSceneSink::with_renderer(native, hybrid);
+    if let Some((page, transform)) = prefix {
+        shadows.replay_hybrid(page, &mut sink, transform);
+    }
+    shadows.replay_hybrid(scene, &mut sink, Affine::IDENTITY);
+    sink.finish()?;
+    hybrid.render_to_texture_view(native, view, width, height)?;
+    Ok(())
 }

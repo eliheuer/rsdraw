@@ -841,6 +841,10 @@ impl App {
     pub(crate) fn paint<S: PaintSink + ?Sized>(&mut self, painter: &mut Painter<'_, S>) {
         self.editor.viewport = self.size;
         self.editor.paint(painter);
+        self.paint_chrome(painter);
+    }
+
+    pub(crate) fn paint_chrome<S: PaintSink + ?Sized>(&mut self, painter: &mut Painter<'_, S>) {
         let chrome = Chrome::new(self.editor.theme.dark);
         let layout = self.layout();
         for (panel, style) in &layout.panels {

@@ -87,6 +87,7 @@ impl Editor {
         );
         if empty_text_shape {
             self.page_mut().shapes.retain(|s| s.id != id);
+            self.page_mut().bindings.retain(|b| b.target != id);
             self.selection.retain(|selected| *selected != id);
         }
         self.commit();

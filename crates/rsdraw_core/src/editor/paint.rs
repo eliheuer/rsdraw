@@ -27,15 +27,29 @@ const HANDLE_SIZE: f64 = 8.0;
 impl Editor {
     /// Paint the canvas into `painter`, at the size of [`Editor::viewport`].
     pub fn paint<S: PaintSink + ?Sized>(&mut self, painter: &mut Painter<'_, S>) {
+        self.paint_page(painter, self.camera(), self.viewport);
+        self.paint_overlays(painter);
+    }
+
+    /// Paint the document plane, including the grid, for a given camera and viewport.
+    pub fn paint_page<S: PaintSink + ?Sized>(
+        &mut self,
+        painter: &mut Painter<'_, S>,
+        camera: Camera,
+        viewport: Size,
+    ) {
+        painter.fill_rect(viewport.to_rect(), self.theme.background);
+        if self.show_grid {
+            self.paint_grid(painter, &camera, viewport);
+        }
+        self.paint_shapes(painter, camera.transform(), camera.visible(viewport));
+    }
+
+    /// Paint all interactive overlays above the document plane.
+    pub fn paint_overlays<S: PaintSink + ?Sized>(&mut self, painter: &mut Painter<'_, S>) {
         let camera = self.camera();
         let view = camera.transform();
         let zoom = camera.zoom;
-        painter.fill_rect(self.viewport.to_rect(), self.theme.background);
-        if self.show_grid {
-            self.paint_grid(painter, &camera);
-        }
-
-        self.paint_shapes(painter, view, camera.visible(self.viewport));
         self.paint_text_edit(painter, view);
 
         let selection_color = self.theme.selection;
@@ -146,6 +160,11 @@ impl Editor {
         }
     }
 
+    /// Finished ink input points visible in the last page paint.
+    pub fn visible_ink_points(&self) -> usize {
+        self.visible_ink_points
+    }
+
     fn paint_shapes<S: PaintSink + ?Sized>(
         &mut self,
         painter: &mut Painter<'_, S>,
@@ -155,6 +174,7 @@ impl Editor {
         let erasing = id_membership(&self.erasing);
         let editing_id = self.editing.as_ref().map(|edit| edit.shape);
         let mut ink_index = 0;
+        self.visible_ink_points = 0;
         for shape in &self.document.pages[self.page].shapes {
             let mut transient = InkPaths::default();
             let (bounds, paths) =
@@ -167,6 +187,19 @@ impl Editor {
                 // Keep only the inexpensive bounds when this stroke leaves the viewport.
                 *paths = InkPaths::default();
                 continue;
+            }
+            if let ShapeKind::Draw {
+                points,
+                complete: true,
+                ..
+            }
+            | ShapeKind::Highlight {
+                points,
+                complete: true,
+                ..
+            } = &shape.kind
+            {
+                self.visible_ink_points += points.len();
             }
             let options = PaintOptions {
                 view,
@@ -182,14 +215,19 @@ impl Editor {
         self.ink_cache.truncate(ink_index);
     }
 
-    fn paint_grid<S: PaintSink + ?Sized>(&self, painter: &mut Painter<'_, S>, camera: &Camera) {
+    fn paint_grid<S: PaintSink + ?Sized>(
+        &self,
+        painter: &mut Painter<'_, S>,
+        camera: &Camera,
+        viewport: Size,
+    ) {
         // Dots on multiples of 8 page units; skip levels until the dots are at least
         // 14 screen pixels apart.
         let mut step = 8.0;
         while step * camera.zoom < 14.0 {
             step *= 2.0;
         }
-        let visible = camera.visible(self.viewport);
+        let visible = camera.visible(viewport);
         let radius = 1.0 / camera.zoom;
         let mut dots = BezPath::new();
         let mut y = (visible.y0 / step).floor() * step;
@@ -362,6 +400,7 @@ mod tests {
         );
         let id = editor.add_shape(stroke);
         let original = record(&mut editor);
+        assert_eq!(editor.visible_ink_points(), 2);
         assert_eq!(record(&mut editor), original);
         editor.mark();
         let shape = editor.document.pages[0].get_mut(id).unwrap();
@@ -370,11 +409,14 @@ mod tests {
         }
         let edited = record(&mut editor);
         assert_ne!(edited, original);
+        assert_eq!(editor.visible_ink_points(), 3);
         editor.camera_mut().origin.x = 3000.0;
         assert_eq!(record(&mut editor).commands().len(), 1);
+        assert_eq!(editor.visible_ink_points(), 0);
         editor.camera_mut().origin.x = 0.0;
         assert_eq!(record(&mut editor), edited);
         editor.undo();
         assert_eq!(record(&mut editor), original);
+        assert_eq!(editor.visible_ink_points(), 2);
     }
 }

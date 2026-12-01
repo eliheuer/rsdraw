@@ -54,17 +54,18 @@ async function compare(page, cpu, gpu) {
     if (a.width !== b.width || a.height !== b.height) throw Error('Canvas dimensions differ');
     const delta = (u, i, v, j) => Math.max(...[0, 1, 2].map(k => Math.abs(u[i + k] - v[j + k])));
     function region(x0, y0, w, h) {
-      let error = 0, edges = 0, missed = 0;
+      let error = 0, max = 0, edges = 0, missed = 0;
       for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) {
         const i = (y * a.width + x) * 4;
         const diff = delta(a.data, i, b.data, i);
         error += diff;
+        max = Math.max(max, diff);
         if (Math.max(delta(a.data, i, a.data, i - 4), delta(a.data, i, a.data, i - 4 * a.width)) > 30) {
           edges++;
           if (diff > 38) missed++;
         }
       }
-      return { mean: error / (w * h), edges, missed: missed / edges };
+      return { mean: error / (w * h), max, edges, missed: missed / edges };
     }
     return {
       canvas: region(1, 1, a.width - 2, a.height - 2),
@@ -75,6 +76,35 @@ async function compare(page, cpu, gpu) {
     assert.ok(region.edges > 200 && region.mean < 3 && region.missed < 0.08, JSON.stringify(stats));
   }
   return stats;
+}
+
+async function checkRepeatedPan(page, backend) {
+  // Use enough finished ink to exercise retained GPU rendering.
+  const points = Array.from({ length: 1024 }, (_, i) => ({
+    x: i / 4, y: 10 * Math.sin(i / 20), z: 0.5,
+  }));
+  const shapes = Array.from({ length: 12 }, (_, i) => ({
+    id: i + 1, x: 50 + (i % 2) * 280, y: 80 + Math.floor(i / 2) * 56,
+    kind: { type: 'draw', closed: false, complete: true, points },
+  }));
+  const doc = { version: 1, next_id: 13, pages: [{ name: 'Ink', shapes }] };
+  await page.locator('#open-file').setInputFiles({
+    name: 'retained-ink.rsdraw', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(doc)),
+  });
+  await page.waitForFunction(() => document.title.includes('retained-ink.rsdraw'));
+  const board = page.locator('#board');
+  async function panAndCapture(dx) {
+    await board.evaluate((board, deltaX) => board.dispatchEvent(new WheelEvent('wheel', {
+      bubbles: true, cancelable: true, clientX: 500, clientY: 340, deltaX,
+    })), dx);
+    return capture(page, backend);
+  }
+  const start = await panAndCapture(6);
+  const moved = await panAndCapture(4);
+  const returned = await panAndCapture(-4);
+  assert.ok(start !== moved, 'Panning must move finished ink');
+  const { canvas } = await compare(page, start, returned);
+  assert.ok(canvas.max <= 5, 'Returning to the same camera changed ink or toolbar opacity: ' + JSON.stringify(canvas));
 }
 
 async function run() {
@@ -129,6 +159,15 @@ async function run() {
         assert.deepEqual(await save(page), original);
       }
       assert.deepEqual(errors, []);
+      await page.close();
+    }
+    for (const backend of ['webgl2', 'webgpu']) {
+      const page = await browser.newPage({ viewport: { width: 960, height: 680 }, deviceScaleFactor: 2 });
+      const url = new URL(base);
+      url.searchParams.set('renderer', backend);
+      await page.goto(url.href);
+      await painted(page, backend);
+      await checkRepeatedPan(page, backend);
       await page.close();
     }
     for (const expected of ['webgl2', 'cpu']) {

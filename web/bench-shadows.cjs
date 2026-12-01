@@ -1,5 +1,5 @@
 // With Playwright and Chromium installed, pass two running release builds:
-// node web/bench-shadows.cjs http://localhost:8798/baseline/ http://localhost:8798/candidate/
+// node web/bench-shadows.cjs http://localhost:8798/baseline/ http://localhost:8798/candidate/ [--ink]
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 
@@ -22,12 +22,30 @@ const boards = [
   { name: '24-notes', shapes: notes, warmup: 4, measured: 12 },
 ];
 
-async function observePaints() {
+function inkBoard() {
+  const round = n => Math.round(n * 100) / 100;
+  const shapes = Array.from({ length: 400 }, (_, i) => ({
+    id: i + 1, x: (i % 8) * 268, y: Math.floor(i / 8) * 27,
+    kind: {
+      type: 'draw', closed: false, complete: true,
+      points: Array.from({ length: 1024 }, (_, j) => {
+        const x = j / 4;
+        return { x, y: round(7 * Math.sin(x / 11 + i * 0.13) + 3 * Math.sin(x / 4 + i * 0.21)),
+          z: round(0.55 + 0.24 * Math.sin(x / 19 + i)) };
+      }),
+    },
+  }));
+  return { name: 'dense-ink', shapes, warmup: 16, measured: 45 };
+}
+
+async function observePaints(renderer) {
   const script = document.querySelector('script[type=module]').src;
-  const { WebApp } = await import(new URL('./pkg/rsdraw_web.js', script).href);
-  const paint = WebApp.prototype.paintCpu;
+  const { WebApp, GpuPresenter } = await import(new URL('./pkg/rsdraw_web.js', script).href);
+  const prototype = renderer === 'CPU' ? WebApp.prototype : GpuPresenter.prototype;
+  const method = renderer === 'CPU' ? 'paintCpu' : 'paint';
+  const paint = prototype[method];
   const state = window.shadowBenchmark = {};
-  WebApp.prototype.paintCpu = function (...args) {
+  prototype[method] = function (...args) {
     const start = performance.now();
     const result = paint.apply(this, args);
     state.paints?.push({ duration: performance.now() - start, tick: document.timeline.currentTime });
@@ -39,7 +57,7 @@ async function observePaints() {
   document.querySelector('#board').addEventListener('pointerup', () => { delete state.pointerId; });
 }
 
-async function pan(page, board) {
+async function pan(page, board, renderer) {
   const name = board.name + '.rsdraw';
   const doc = { version: 1, next_id: board.shapes.length + 1, pages: [{ name: board.name, shapes: board.shapes }] };
   await page.locator('#open-file').setInputFiles({
@@ -71,8 +89,8 @@ async function pan(page, board) {
     return paints;
   }, count);
   await page.mouse.up({ button: 'middle' });
-  assert.equal(await page.locator('#renderer').innerText(), 'CPU');
-  assert.equal(paints.length, count, 'Expected one CPU paint per pan input');
+  assert.equal(await page.locator('#renderer').innerText(), renderer);
+  assert.equal(paints.length, count, 'Expected one paint per pan input');
   // The extra warmup paint supplies the interval preceding the first measured paint.
   return paints.slice(board.warmup + 1).map((paint, i) => {
     const interval = paint.tick - paints[board.warmup + i].tick;
@@ -81,47 +99,52 @@ async function pan(page, board) {
   });
 }
 
-function summarize({ build, dpr, board, samples }) {
+function summarize({ build, renderer, dpr, board, samples }) {
   const times = samples.map(frame => frame.duration).sort((a, b) => a - b);
   const middle = (times.length - 1) / 2;
   const median = (times[Math.floor(middle)] + times[Math.ceil(middle)]) / 2;
   const p95 = times[Math.ceil(0.95 * times.length) - 1];
   const elapsed = samples.reduce((total, frame) => total + frame.interval, 0);
   return {
-    build, renderer: 'CPU', dpr, board, paints: samples.length,
+    build, renderer, dpr, board, paints: samples.length,
     medianMs: Number(median.toFixed(2)), p95Ms: Number(p95.toFixed(2)),
     callbacksPerSecond: Number((1000 * samples.length / elapsed).toFixed(1)),
   };
 }
 
 async function main() {
-  assert.equal(process.argv.length, 4, 'Usage: node web/bench-shadows.cjs BASELINE_URL CANDIDATE_URL');
-  const builds = ['baseline', 'candidate'].map((name, i) => {
-    const url = new URL(process.argv[i + 2]);
-    url.searchParams.set('renderer', 'cpu');
-    return { name, url };
-  });
+  const [baseline, candidate, option, ...extra] = process.argv.slice(2);
+  assert(baseline && candidate && !extra.length && (option === undefined || option === '--ink'),
+    'Usage: node web/bench-shadows.cjs BASELINE_URL CANDIDATE_URL [--ink]');
+  const ink = option === '--ink';
+  const workloads = ink ? [inkBoard()] : boards;
+  const renderers = ink ? ['WebGPU', 'WebGL2'] : ['CPU'];
+  const builds = [{ name: 'baseline', url: new URL(baseline) }, { name: 'candidate', url: new URL(candidate) }];
   const browser = await chromium.launch({ channel: process.env.RSDRAW_CHROMIUM_CHANNEL });
   const rows = new Map();
   try {
     console.log('Chromium', browser.version(), ...builds.map(build => build.name + '=' + build.url.href));
     for (let trial = 0; trial < 3; trial++) {
-      for (const dpr of [1, 2]) {
-        const order = (trial + dpr) % 2 ? builds : builds.slice().reverse();
-        for (const build of order) {
-          const page = await browser.newPage({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: dpr });
-          try {
-            await page.goto(build.url.href);
-            await page.waitForFunction(() => document.querySelector('#loader')?.hidden
-              && document.querySelector('#renderer')?.textContent === 'CPU');
-            await page.evaluate(observePaints);
-            for (const board of boards) {
-              const key = [build.name, dpr, board.name].join('/');
-              if (!rows.has(key)) rows.set(key, { build: build.name, dpr, board: board.name, samples: [] });
-              rows.get(key).samples.push(...await pan(page, board));
+      for (const renderer of renderers) {
+        for (const dpr of [1, 2]) {
+          const order = (trial + dpr) % 2 ? builds : builds.slice().reverse();
+          for (const build of order) {
+            const page = await browser.newPage({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: dpr });
+            try {
+              const url = new URL(build.url);
+              url.searchParams.set('renderer', renderer.toLowerCase());
+              await page.goto(url.href);
+              await page.waitForFunction(expected => document.querySelector('#loader')?.hidden
+                && document.querySelector('#renderer')?.textContent === expected, renderer);
+              await page.evaluate(observePaints, renderer);
+              for (const board of workloads) {
+                const key = [build.name, renderer, dpr, board.name].join('/');
+                if (!rows.has(key)) rows.set(key, { build: build.name, renderer, dpr, board: board.name, samples: [] });
+                rows.get(key).samples.push(...await pan(page, board, renderer));
+              }
+            } finally {
+              await page.close();
             }
-          } finally {
-            await page.close();
           }
         }
       }

@@ -564,8 +564,9 @@ impl Editor {
                         // Leave the originals where they are and move copies.
                         let shapes: Vec<Shape> =
                             self.selected_shapes().into_iter().cloned().collect();
-                        self.insert_copies(shapes, Vec2::ZERO);
+                        self.insert_copies(shapes, self.selected_bindings(), Vec2::ZERO);
                     }
+                    self.detach_stationary_targets();
                     let initial = self.drag_shapes();
                     self.interaction = Interaction::Translating {
                         start: self.page_point(start),
@@ -688,6 +689,11 @@ impl Editor {
                 };
             }
             Interaction::DraggingPoint { handle, id } => {
+                if matches!(handle, Handle::ArrowStart | Handle::ArrowEnd) {
+                    self.page_mut()
+                        .bindings
+                        .retain(|b| !(b.arrow == id && b.end == (handle == Handle::ArrowEnd)));
+                }
                 let Some(local) = self.shape(id).map(|s| s.to_local(page)) else {
                     return;
                 };
@@ -837,7 +843,16 @@ impl Editor {
             Interaction::Translating { .. }
             | Interaction::Resizing { .. }
             | Interaction::Rotating { .. } => self.commit(),
-            Interaction::DraggingPoint { id, .. } => {
+            Interaction::DraggingPoint { id, handle } => {
+                if matches!(handle, Handle::ArrowStart | Handle::ArrowEnd)
+                    && !self
+                        .current_page()
+                        .bindings
+                        .iter()
+                        .any(|b| b.arrow == id && b.end == (handle == Handle::ArrowEnd))
+                {
+                    self.bind_endpoint(id, handle == Handle::ArrowEnd, page);
+                }
                 self.update(id, Shape::normalize_origin);
                 self.commit();
             }
@@ -866,6 +881,13 @@ impl Editor {
             }
             Interaction::Creating { id, start, dragged } => {
                 if dragged {
+                    if matches!(
+                        self.shape(id).map(|s| &s.kind),
+                        Some(ShapeKind::Arrow { .. })
+                    ) {
+                        self.bind_endpoint(id, false, start);
+                        self.bind_endpoint(id, true, page);
+                    }
                     self.update(id, Shape::normalize_origin);
                     self.finish_shape_tool(id);
                     return;
@@ -907,6 +929,9 @@ impl Editor {
                     self.mark();
                     let is_erased = super::id_membership(&erased);
                     self.page_mut().shapes.retain(|s| !is_erased(s.id));
+                    self.page_mut()
+                        .bindings
+                        .retain(|b| !is_erased(b.arrow) && !is_erased(b.target));
                     self.selection.retain(|id| !is_erased(*id));
                     // Keep the cached paths of the surviving strokes in page order.
                     self.ink_cache.retain(|ink| !is_erased(ink.id));
