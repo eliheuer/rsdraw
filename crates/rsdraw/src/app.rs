@@ -113,9 +113,20 @@ struct Item {
 /// A menu row: label, shortcut, command, enabled, checked. `None` is a rule.
 type MenuRow = Option<(String, &'static str, Action, bool, bool)>;
 
+/// How a panel is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PanelStyle {
+    /// A white card with a shadow.
+    Raised,
+    /// A flat grey area with no shadow.
+    Muted,
+    /// Nothing is drawn. The area still keeps the pointer away from the canvas.
+    Clear,
+}
+
 #[derive(Default)]
 struct Layout {
-    panels: Vec<Rect>,
+    panels: Vec<(Rect, PanelStyle)>,
     items: Vec<Item>,
     rules: Vec<Line>,
     popup: Option<Rect>,
@@ -133,7 +144,7 @@ impl Layout {
 
     fn covers(&self, at: Point) -> bool {
         self.popup.is_some_and(|popup| popup.contains(at))
-            || self.panels.iter().any(|panel| panel.contains(at))
+            || self.panels.iter().any(|(panel, _)| panel.contains(at))
     }
 }
 
@@ -147,6 +158,8 @@ struct Chrome {
     accent: Color,
     on_accent: Color,
     rule: Color,
+    selected: Color,
+    muted_panel: Color,
 }
 
 impl Chrome {
@@ -161,27 +174,33 @@ impl Chrome {
                 accent: Color::from_rgb8(0x42, 0x85, 0xf4),
                 on_accent: Color::WHITE,
                 rule: Color::from_rgb8(0x3c, 0x3f, 0x45),
+                selected: Color::from_rgb8(0x3d, 0x40, 0x47),
+                muted_panel: Color::from_rgb8(0x1f, 0x21, 0x25),
             }
         } else {
             Self {
-                panel: Color::from_rgb8(0xfd, 0xfd, 0xfd),
-                border: Color::from_rgb8(0xe4, 0xe6, 0xe9),
+                panel: Color::from_rgb8(0xff, 0xff, 0xff),
+                border: Color::from_rgb8(0xea, 0xec, 0xee),
                 text: Color::from_rgb8(0x1d, 0x1d, 0x1d),
                 muted: Color::from_rgb8(0x8a, 0x8f, 0x97),
                 hover: Color::from_rgba8(0, 0, 0, 13),
                 accent: Color::from_rgb8(0x2f, 0x80, 0xed),
                 on_accent: Color::WHITE,
                 rule: Color::from_rgb8(0xe8, 0xea, 0xed),
+                selected: Color::from_rgb8(0xee, 0xef, 0xf1),
+                muted_panel: Color::from_rgb8(0xec, 0xee, 0xf1),
             }
         }
     }
 }
 
 const MARGIN: f64 = 8.0;
-const PAD: f64 = 4.0;
-const TOOL: f64 = 40.0;
-const CELL: f64 = 32.0;
-const STYLE_WIDTH: f64 = 128.0;
+const PAD: f64 = 3.0;
+const TOOL: f64 = 44.0;
+const CELL: f64 = 36.0;
+const STYLE_WIDTH: f64 = 144.0;
+/// The height of the quick action strip and of the zoom tab.
+const STRIP: f64 = 40.0;
 const ROW: f64 = 32.0;
 const MENU_WIDTH: f64 = 236.0;
 
@@ -285,82 +304,29 @@ impl App {
             strong: false,
         };
 
-        // Top left: the menu, the page, and the quick actions.
+        // Top left: the menu and the page, drawn directly on the canvas.
         let page_name = editor.current_page().name.clone();
-        let page_width = 96.0;
-        let top = Rect::new(
-            MARGIN,
-            MARGIN,
-            MARGIN + PAD * 2.0 + TOOL * 5.0 + page_width + 9.0,
-            MARGIN + TOOL + PAD * 2.0,
-        );
-        layout.panels.push(top);
-        let x = std::cell::Cell::new(top.x0 + PAD);
-        let y = top.y0 + PAD;
-        let push = |layout: &mut Layout, w: f64, action: Action, visual: Visual, enabled: bool| {
-            let left = x.get();
-            layout.items.push(Item {
-                rect: Rect::new(left, y, left + w, y + TOOL),
-                action,
-                visual,
-                enabled,
-            });
-            x.set(left + w);
-        };
-        push(
-            &mut layout,
-            TOOL,
-            Action::OpenMenu(Menu::Main),
-            icon(Icon::Menu, self.menu == Some(Menu::Main)),
-            true,
-        );
-        push(
-            &mut layout,
-            page_width,
-            Action::OpenMenu(Menu::Pages),
-            Visual::Label {
+        let page_width = 84.0;
+        let top = Rect::new(MARGIN, MARGIN, MARGIN + STRIP + page_width, MARGIN + STRIP);
+        layout.panels.push((top, PanelStyle::Clear));
+        layout.items.push(Item {
+            rect: Rect::new(top.x0, top.y0, top.x0 + STRIP, top.y1),
+            action: Action::OpenMenu(Menu::Main),
+            visual: icon(Icon::Menu, self.menu == Some(Menu::Main)),
+            enabled: true,
+        });
+        layout.items.push(Item {
+            rect: Rect::new(top.x0 + STRIP, top.y0, top.x1, top.y1),
+            action: Action::OpenMenu(Menu::Pages),
+            visual: Visual::Label {
                 text: page_name,
                 active: self.menu == Some(Menu::Pages),
                 face: Face::Ui,
             },
-            true,
-        );
-        let rule_x = x.get() + 4.0;
-        layout
-            .rules
-            .push(Line::new((rule_x, y + 8.0), (rule_x, y + TOOL - 8.0)));
-        x.set(rule_x + 5.0);
-        let has_selection = !editor.selection.is_empty();
-        push(
-            &mut layout,
-            TOOL,
-            Action::Undo,
-            icon(Icon::Undo, false),
-            editor.history.can_undo(),
-        );
-        push(
-            &mut layout,
-            TOOL,
-            Action::Redo,
-            icon(Icon::Redo, false),
-            editor.history.can_redo(),
-        );
-        push(
-            &mut layout,
-            TOOL,
-            Action::Delete,
-            icon(Icon::Trash, false),
-            has_selection,
-        );
-        push(
-            &mut layout,
-            TOOL,
-            Action::Duplicate,
-            icon(Icon::Duplicate, false),
-            has_selection,
-        );
+            enabled: true,
+        });
 
-        // Bottom center: the tools.
+        // Bottom center: the tools, and above them the quick actions.
         let tools: [(Tool, Icon); 8] = [
             (Tool::Select, Icon::Select),
             (Tool::Hand, Icon::Hand),
@@ -378,7 +344,34 @@ impl App {
             (width + bar_width) / 2.0,
             height - MARGIN,
         );
-        layout.panels.push(bar);
+        let has_selection = !editor.selection.is_empty();
+        let quick = [
+            (Action::Undo, Icon::Undo, editor.history.can_undo()),
+            (Action::Redo, Icon::Redo, editor.history.can_redo()),
+            (Action::Delete, Icon::Trash, has_selection),
+            (Action::Duplicate, Icon::Duplicate, has_selection),
+        ];
+        // The strip runs down behind the toolbar, so the two read as one piece.
+        let strip_x = bar.x0 + 10.0;
+        layout.panels.push((
+            Rect::new(
+                strip_x,
+                bar.y0 - STRIP,
+                strip_x + STRIP * quick.len() as f64 + 8.0,
+                bar.y0 + 12.0,
+            ),
+            PanelStyle::Muted,
+        ));
+        for (index, (action, quick_icon, enabled)) in quick.into_iter().enumerate() {
+            let x = strip_x + 4.0 + STRIP * index as f64;
+            layout.items.push(Item {
+                rect: Rect::new(x, bar.y0 - STRIP + 2.0, x + STRIP, bar.y0 - 2.0),
+                action,
+                visual: icon(quick_icon, false),
+                enabled,
+            });
+        }
+        layout.panels.push((bar, PanelStyle::Raised));
         let in_more = matches!(
             editor.tool,
             Tool::Line | Tool::Highlight | Tool::Laser | Tool::Frame
@@ -408,25 +401,25 @@ impl App {
             enabled: true,
         });
 
-        // Bottom left: zoom.
-        let zoom_label = 56.0;
+        // Bottom left: zoom, as a tab in the corner of the window.
+        let zoom_label = 52.0;
         let zoom = Rect::new(
-            MARGIN,
-            height - MARGIN - CELL - PAD * 2.0,
-            MARGIN + PAD * 2.0 + CELL * 2.0 + zoom_label,
-            height - MARGIN,
+            -12.0,
+            height - STRIP,
+            4.0 + 32.0 * 2.0 + zoom_label + 4.0,
+            height + 12.0,
         );
-        layout.panels.push(zoom);
-        let zy = zoom.y0 + PAD;
-        let zx = zoom.x0 + PAD;
+        layout.panels.push((zoom, PanelStyle::Muted));
+        let (zx, zy) = (4.0, zoom.y0 + 2.0);
+        let zh = STRIP - 4.0;
         layout.items.push(Item {
-            rect: Rect::new(zx, zy, zx + CELL, zy + CELL),
+            rect: Rect::new(zx, zy, zx + 32.0, zy + zh),
             action: Action::ZoomOut,
             visual: icon(Icon::Minus, false),
             enabled: true,
         });
         layout.items.push(Item {
-            rect: Rect::new(zx + CELL, zy, zx + CELL + zoom_label, zy + CELL),
+            rect: Rect::new(zx + 32.0, zy, zx + 32.0 + zoom_label, zy + zh),
             action: Action::OpenMenu(Menu::Zoom),
             visual: Visual::Label {
                 text: format!("{}%", (editor.camera().zoom * 100.0).round()),
@@ -436,12 +429,7 @@ impl App {
             enabled: true,
         });
         layout.items.push(Item {
-            rect: Rect::new(
-                zx + CELL + zoom_label,
-                zy,
-                zx + CELL * 2.0 + zoom_label,
-                zy + CELL,
-            ),
+            rect: Rect::new(zx + 32.0 + zoom_label, zy, zx + 64.0 + zoom_label, zy + zh),
             action: Action::ZoomIn,
             visual: icon(Icon::Plus, false),
             enabled: true,
@@ -665,14 +653,15 @@ impl App {
         if items.is_empty() {
             return;
         }
-        layout
-            .panels
-            .push(Rect::new(x0 - PAD, MARGIN, x0 + STYLE_WIDTH + PAD, y + PAD));
+        layout.panels.push((
+            Rect::new(x0 - PAD, MARGIN, x0 + STYLE_WIDTH + PAD, y + PAD),
+            PanelStyle::Raised,
+        ));
         layout.items.extend(items);
         layout.rules.extend(
             rules
                 .into_iter()
-                .map(|y| Line::new((x0, y), (x0 + STYLE_WIDTH, y))),
+                .map(|y| Line::new((x0 - PAD, y), (x0 + STYLE_WIDTH + PAD, y))),
         );
     }
 
@@ -845,9 +834,9 @@ impl App {
             .sum();
         let size = Size::new(MENU_WIDTH, content + PAD * 2.0);
         let origin = match menu {
-            Menu::Zoom => Point::new(zoom.x0, zoom.y0 - MARGIN - size.height),
-            Menu::Pages => Point::new(top.x0 + TOOL, top.y1 + MARGIN),
-            _ => Point::new(top.x0, top.y1 + MARGIN),
+            Menu::Zoom => Point::new(MARGIN, zoom.y0 - MARGIN - size.height),
+            Menu::Pages => Point::new(top.x0 + STRIP, top.y1 + 4.0),
+            _ => Point::new(top.x0, top.y1 + 4.0),
         };
         layout.popup = Some(Rect::from_origin_size(origin, size));
         let mut y = origin.y + PAD;
@@ -885,8 +874,8 @@ impl App {
         self.editor.paint(painter);
         let chrome = Chrome::new(self.editor.theme.dark);
         let layout = self.layout();
-        for panel in &layout.panels {
-            Self::paint_panel(painter, *panel, &chrome);
+        for (panel, style) in &layout.panels {
+            Self::paint_panel(painter, *panel, *style, &chrome);
         }
         for rule in &layout.rules {
             painter
@@ -900,7 +889,7 @@ impl App {
             self.paint_item(painter, item, hover, &chrome);
         }
         if let Some(popup) = layout.popup {
-            Self::paint_panel(painter, popup, &chrome);
+            Self::paint_panel(painter, popup, PanelStyle::Raised, &chrome);
             for rule in &layout.popup_rules {
                 painter
                     .stroke(rule.to_path(0.1), &Stroke::new(1.0), chrome.rule)
@@ -917,7 +906,7 @@ impl App {
                 (self.size.width / 2.0, MARGIN + 24.0),
                 (size.width + 28.0, 36.0),
             );
-            Self::paint_panel(painter, rect, &chrome);
+            Self::paint_panel(painter, rect, PanelStyle::Raised, &chrome);
             self.editor.text.draw(
                 painter,
                 &notice,
@@ -931,23 +920,34 @@ impl App {
     fn paint_panel<S: PaintSink + ?Sized>(
         painter: &mut Painter<'_, S>,
         rect: Rect,
+        style: PanelStyle,
         chrome: &Chrome,
     ) {
-        for (offset, blur, alpha) in [(1.0, 2.0, 30_u8), (4.0, 10.0, 26)] {
-            painter.blurred_rounded_rect(BlurredRoundedRect {
-                transform: Affine::translate((0.0, offset)),
-                rect,
-                color: Color::from_rgba8(0, 0, 0, alpha),
-                radius: 11.0,
-                std_dev: blur,
-                composite: Composite::default(),
-            });
+        match style {
+            PanelStyle::Clear => {}
+            PanelStyle::Muted => {
+                painter
+                    .fill(rect.to_rounded_rect(11.0), chrome.muted_panel)
+                    .draw();
+            }
+            PanelStyle::Raised => {
+                for (offset, blur, alpha) in [(1.0, 1.5, 34_u8), (3.0, 7.0, 30)] {
+                    painter.blurred_rounded_rect(BlurredRoundedRect {
+                        transform: Affine::translate((0.0, offset)),
+                        rect,
+                        color: Color::from_rgba8(0, 0, 0, alpha),
+                        radius: 11.0,
+                        std_dev: blur,
+                        composite: Composite::default(),
+                    });
+                }
+                let shape = rect.to_rounded_rect(11.0);
+                painter.fill(shape, chrome.panel).draw();
+                painter
+                    .stroke(shape, &Stroke::new(1.0), chrome.border)
+                    .draw();
+            }
         }
-        let shape = rect.to_rounded_rect(11.0);
-        painter.fill(shape, chrome.panel).draw();
-        painter
-            .stroke(shape, &Stroke::new(1.0), chrome.border)
-            .draw();
     }
 
     fn paint_item<S: PaintSink + ?Sized>(
@@ -958,7 +958,7 @@ impl App {
         chrome: &Chrome,
     ) {
         let rect = item.rect;
-        let well = rect.inset(-2.0).to_rounded_rect(7.0);
+        let well = rect.inset(-2.0).to_rounded_rect(8.0);
         let ink = if item.enabled {
             chrome.text
         } else {
@@ -978,37 +978,36 @@ impl App {
                     painter.fill(well, chrome.accent).draw();
                     color = chrome.on_accent;
                 } else if *active {
-                    painter.fill(well, chrome.hover).draw();
-                    painter.fill(well, chrome.hover).draw();
+                    painter.fill(well, chrome.selected).draw();
                 }
                 let behind = if *active && *strong {
                     chrome.accent
                 } else {
                     chrome.panel
                 };
-                icons::paint(painter, *icon, rect, color, behind);
+                // The large buttons of the toolbar carry larger icons.
+                let scale = if rect.width() >= TOOL { 1.2 } else { 1.0 };
+                icons::paint(painter, *icon, rect, color, behind, scale);
             }
             Visual::Swatch { color, active } => {
                 if *active {
-                    painter.fill(well, chrome.hover).draw();
-                    painter.fill(well, chrome.hover).draw();
+                    painter.fill(well, chrome.selected).draw();
                 }
-                let dot = Circle::new(rect.center(), 9.0).to_path(0.05);
+                let dot = Circle::new(rect.center(), 7.5).to_path(0.05);
                 painter
                     .fill(&dot, self.editor.theme.color(*color).solid)
                     .draw();
             }
             Visual::Label { text, active, face } => {
                 if *active {
-                    painter.fill(well, chrome.hover).draw();
-                    painter.fill(well, chrome.hover).draw();
+                    painter.fill(well, chrome.selected).draw();
                 }
                 let spec = TextSpec {
                     face: *face,
-                    size: if matches!(face, Face::Shape(_)) {
-                        15.0
-                    } else {
-                        12.5
+                    size: match face {
+                        Face::Shape(_) => 16.0,
+                        Face::UiBold => 14.0,
+                        Face::Ui => 12.5,
                     },
                     max_width: None,
                     align: Align::Start,
@@ -1059,22 +1058,19 @@ impl App {
             }
             Visual::Opacity { value } => {
                 let (x0, x1, y) = (rect.x0 + 12.0, rect.x1 - 12.0, rect.center().y);
-                let track = Rect::new(x0 - 6.0, y - 3.0, x1 + 6.0, y + 3.0).to_rounded_rect(3.0);
-                painter.fill(track, chrome.rule).draw();
+                let track = Line::new((x0 - 4.0, y), (x1, y));
+                let cap = Stroke::new(2.5).with_caps(rsdraw_core::kurbo::Cap::Round);
+                painter
+                    .stroke(track.to_path(0.1), &cap, chrome.accent)
+                    .draw();
                 let last = (OPACITY_STEPS.len() - 1) as f64;
-                for index in 0..OPACITY_STEPS.len() {
-                    let x = x0 + (x1 - x0) * index as f64 / last;
-                    painter
-                        .fill(Circle::new((x, y), 1.2).to_path(0.05), chrome.muted)
-                        .draw();
-                }
                 if let Some(value) = value {
                     let index = OPACITY_STEPS
                         .iter()
                         .position(|step| (step - value).abs() < 1e-6)
                         .unwrap_or(OPACITY_STEPS.len() - 1);
                     let x = x0 + (x1 - x0) * index as f64 / last;
-                    let thumb = Circle::new((x, y), 7.0).to_path(0.05);
+                    let thumb = Circle::new((x, y), 8.0).to_path(0.05);
                     painter.fill(&thumb, chrome.panel).draw();
                     painter
                         .stroke(&thumb, &Stroke::new(2.0), chrome.text)
@@ -1485,6 +1481,165 @@ mod tests {
         assert!(app.key_down(Key::Char('c'), command));
         assert!(app.key_down(Key::Char('v'), command));
         assert_eq!(app.editor.current_page().shapes.len(), 2);
+    }
+
+    fn write(app: &mut App, text: &str) {
+        for c in text.chars() {
+            app.key_down(if c == ' ' { Key::Space } else { Key::Char(c) }, NONE);
+        }
+        app.key_down(Key::Escape, NONE);
+    }
+
+    fn styled(app: &mut App, tool: Tool, changes: &[StyleChange]) {
+        app.perform(Action::Tool(tool));
+        for change in changes {
+            app.perform(Action::Style(*change));
+        }
+    }
+
+    /// Draws the scene of the README screenshot and writes it to `RSDRAW_PROOF_DIR`.
+    #[test]
+    fn the_showcase_renders() {
+        use StyleChange as S;
+        let mut app = App::new(true);
+
+        styled(
+            &mut app,
+            Tool::Text,
+            &[S::Size(SizeStyle::Xl), S::Color(ColorName::Black)],
+        );
+        click(&mut app, (150.0, 120.0));
+        write(&mut app, "rsdraw");
+        styled(
+            &mut app,
+            Tool::Draw,
+            &[S::Color(ColorName::Red), S::Size(SizeStyle::M)],
+        );
+        let wave = |x: f64| Point::new(150.0 + x, 162.0 + (x / 14.0).sin() * 5.0);
+        app.pointer_down(wave(0.0), PointerButton::Primary, NONE, 1);
+        for step in 1..=60 {
+            app.pointer_move(wave(f64::from(step) * 3.0), NONE);
+        }
+        app.pointer_up(wave(180.0), PointerButton::Primary, NONE);
+
+        let boxes = [
+            (
+                GeoKind::Rectangle,
+                ColorName::Blue,
+                FillStyle::Semi,
+                140.0,
+                "Sketch",
+            ),
+            (
+                GeoKind::Diamond,
+                ColorName::Violet,
+                FillStyle::Semi,
+                430.0,
+                "Good?",
+            ),
+            (
+                GeoKind::Cloud,
+                ColorName::Orange,
+                FillStyle::Pattern,
+                730.0,
+                "Share",
+            ),
+        ];
+        for (kind, color, fill, x, text) in boxes {
+            styled(&mut app, Tool::Geo(kind), &[S::Color(color), S::Fill(fill)]);
+            let (top, bottom) = if kind == GeoKind::Diamond {
+                (232.0, 368.0)
+            } else {
+                (250.0, 350.0)
+            };
+            drag(&mut app, (x, top), (x + 190.0, bottom));
+            app.key_down(Key::Enter, NONE);
+            write(&mut app, text);
+        }
+        styled(&mut app, Tool::Arrow, &[S::Color(ColorName::Black)]);
+        drag(&mut app, (340.0, 300.0), (422.0, 300.0));
+        app.perform(Action::Tool(Tool::Arrow));
+        drag(&mut app, (630.0, 300.0), (722.0, 300.0));
+        styled(
+            &mut app,
+            Tool::Arrow,
+            &[S::Dash(DashStyle::Dashed), S::Color(ColorName::Grey)],
+        );
+        drag(&mut app, (525.0, 378.0), (235.0, 362.0));
+        // Bend the arrow by its middle handle, then label it.
+        drag(&mut app, (380.0, 370.0), (380.0, 440.0));
+        app.key_down(Key::Enter, NONE);
+        write(&mut app, "not yet");
+
+        styled(
+            &mut app,
+            Tool::Highlight,
+            &[
+                S::Color(ColorName::Yellow),
+                S::Dash(DashStyle::Draw),
+                S::Size(SizeStyle::L),
+            ],
+        );
+        drag(&mut app, (156.0, 560.0), (372.0, 558.0));
+        styled(
+            &mut app,
+            Tool::Text,
+            &[
+                S::Color(ColorName::Black),
+                S::Size(SizeStyle::M),
+                S::Font(FontStyle::Sans),
+            ],
+        );
+        click(&mut app, (150.0, 558.0));
+        write(&mut app, "An infinite canvas");
+        styled(
+            &mut app,
+            Tool::Text,
+            &[S::Font(FontStyle::Serif), S::Size(SizeStyle::S)],
+        );
+        click(&mut app, (150.0, 606.0));
+        write(&mut app, "in Rust, on the Linebender stack");
+
+        styled(
+            &mut app,
+            Tool::Geo(GeoKind::Star),
+            &[
+                S::Color(ColorName::Yellow),
+                S::Fill(FillStyle::Fill),
+                S::Font(FontStyle::Draw),
+            ],
+        );
+        drag(&mut app, (560.0, 480.0), (670.0, 585.0));
+        styled(
+            &mut app,
+            Tool::Geo(GeoKind::Ellipse),
+            &[
+                S::Color(ColorName::Green),
+                S::Fill(FillStyle::None),
+                S::Dash(DashStyle::Dotted),
+            ],
+        );
+        drag(&mut app, (700.0, 500.0), (810.0, 590.0));
+
+        styled(
+            &mut app,
+            Tool::Note,
+            &[
+                S::Color(ColorName::LightBlue),
+                S::Dash(DashStyle::Draw),
+                S::Size(SizeStyle::M),
+            ],
+        );
+        click(&mut app, (980.0, 520.0));
+        write(&mut app, "Notes, arrows, text and 20 shapes");
+        // Turn the note a little from the zone outside its corner.
+        drag(&mut app, (1090.0, 630.0), (1076.0, 646.0));
+
+        click(&mut app, (600.0, 700.0));
+        click(&mut app, (140.0, 300.0));
+        app.pointer_move(Point::new(600.0, 660.0), NONE);
+        assert_eq!(app.editor.selection.len(), 1);
+        save_proof(&mut app, "showcase");
     }
 
     /// Writes proof images of the whole interface to `RSDRAW_PROOF_DIR`.

@@ -90,8 +90,11 @@ pub(crate) fn paint<S: PaintSink + ?Sized>(
     rect: Rect,
     color: Color,
     background: Color,
+    scale: f64,
 ) {
-    let place = Affine::translate(rect.center().to_vec2() - Vec2::new(10.0, 10.0));
+    let place = Affine::translate(rect.center().to_vec2())
+        * Affine::scale(scale)
+        * Affine::translate(Vec2::new(-10.0, -10.0));
     let stroke = Stroke::new(1.6)
         .with_caps(Cap::Round)
         .with_join(Join::Round);
@@ -152,22 +155,16 @@ pub(crate) fn paint<S: PaintSink + ?Sized>(
                 .draw();
         }
         Icon::Dash(dash) => {
-            let mut path = BezPath::new();
-            if dash == DashStyle::Draw {
-                path.move_to((3.5, 12.0));
-                path.curve_to((6.0, 4.0), (9.0, 5.0), (10.0, 10.0));
-                path.curve_to((11.0, 15.0), (14.0, 15.5), (16.5, 8.0));
-            } else {
-                path.move_to((3.5, 10.0));
-                path.line_to((16.5, 10.0));
-            }
+            // A ring in the stroke style. The hand-drawn style is a heavier ring.
+            let ring = Circle::new((10.0, 10.0), 6.0).to_path(0.05);
             let styled = match dash {
-                DashStyle::Dashed => stroke.clone().with_dashes(0.0, [3.2, 3.3]),
-                DashStyle::Dotted => stroke.clone().with_dashes(0.0, [0.01, 3.25]),
-                _ => stroke.clone(),
+                DashStyle::Draw => Stroke::new(3.2),
+                DashStyle::Dashed => stroke.clone().with_dashes(0.0, [2.9, 3.38]),
+                DashStyle::Dotted => stroke.clone().with_dashes(0.0, [0.01, 3.15]),
+                DashStyle::Solid => stroke.clone(),
             };
             painter
-                .stroke(&path, &styled, color)
+                .stroke(&ring, &styled, color)
                 .transform(place)
                 .draw();
         }
