@@ -2,7 +2,7 @@
 
 December 1, 2026. The release under test is [c36ad5d](https://github.com/eliheuer/rsdraw/commit/c36ad5d18b5270672959845b6da8eac9e2774a7e). The production editor and the local test server served identical WebAssembly. [Live editor](https://elih.net/rsdraw/)
 
-The fourth pass implements CPU shadow caching. Its [comparison against this release](#fourth-pass-measurements) follows the original review.
+The [fourth pass](#fourth-pass-measurements) measures CPU shadow caching against that release. The [fifth pass](#fifth-pass-startup) measures the impact of a smaller WASM download against the fourth pass.
 
 ## Findings
 
@@ -137,4 +137,44 @@ Serve each release build over HTTP and pass their editor URLs to `web/bench-shad
 
 ```sh
 node web/bench-shadows.cjs http://127.0.0.1:8798/baseline/ http://127.0.0.1:8798/candidate/
+```
+
+## Fifth-pass startup
+
+The default browser build now asks wasm-bindgen to omit the optional WASM `name` section. The baseline was the published fourth-pass build from [e3a8094](https://github.com/eliheuer/rsdraw/commit/e3a8094062dd083ae5b0984e103c0de95f60943d).
+
+| WASM payload | Fourth pass | Fifth pass | Reduction |
+|---|---:|---:|---:|
+| Decoded | 10,275,556 bytes | 9,250,497 bytes | 1,025,059 bytes (9.98%) |
+| Gzip level 6 | 3,772,546 bytes | 3,506,816 bytes | 265,730 bytes (7.04%) |
+
+All 12 retained WASM sections, including executable code and embedded data, matched byte for byte. The 582 imports, 48 exports, generated JavaScript and other assets also matched. Building with `--keep-names` reproduced the entire fourth-pass site, including its asset fingerprint. Chrome passed editing and loss of both GPU backends with unsaved drawing and undo history intact. Firefox and WebKit passed file roundtrip and PNG export checks.
+
+### Time to first editor paint
+
+Headless Chrome 158 on an M4 Pro loaded both builds from a loopback server with identical gzip level 6 compression and cache headers. One profile ran at loopback speed and another simulated a 10 Mbps download with 40 ms latency. Each renderer and network profile ran eight pairs of fresh browser contexts, alternating which build ran first. Each fresh visit was followed by an immediate reload in the same context. The browser process and graphics driver were warm before timing.
+
+The timer ran from navigation until the editor hid its loader, immediately after the first Rust paint returned. It includes loading, WASM instantiation, renderer setup and the first paint submission. Physical display presentation is outside this measurement.
+
+The table gives median navigation-to-first-paint times for the fourth and fifth passes, respectively.
+
+| Connection | Renderer | Fresh visit (ms) | Cached reload (ms) |
+|---|---|---:|---:|
+| 10 Mbps / 40 ms | WebGPU | 3,379.6 → 3,171.1 | 104.4 → 104.8 |
+| 10 Mbps / 40 ms | WebGL2 | 3,432.7 → 3,208.6 | 115.7 → 113.1 |
+| 10 Mbps / 40 ms | CPU | 3,373.6 → 3,157.4 | 86.5 → 85.3 |
+| Unthrottled loopback | WebGPU | 77.8 → 76.0 | 54.4 → 52.7 |
+| Unthrottled loopback | WebGL2 | 128.4 → 126.0 | 69.8 → 66.9 |
+| Unthrottled loopback | CPU | 69.6 → 67.1 | 39.0 → 36.0 |
+
+All 24 fresh-visit pairs on the simulated connection improved. The median paired saving was **213.9 ms**, with individual savings from 180.3 to 238.6 ms. At 10 Mbps, removing 265,730 transfer bytes accounts for about 213 ms. On unthrottled loopback the median paired saving was 2.9 ms. Every cached reload transferred zero WASM bytes, and the median paired change on the simulated connection was 0.6 ms.
+
+### Reproducing the startup benchmark
+
+Build both variants into separate directories and run the benchmark with the same Playwright setup as the editor tests.
+
+```sh
+python3 web/build.py --keep-names --out-dir target/web-with-names
+python3 web/build.py --out-dir target/web-stripped
+RSDRAW_CHROMIUM_CHANNEL=chrome node web/bench-startup.cjs target/web-with-names target/web-stripped
 ```

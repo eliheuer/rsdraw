@@ -19,7 +19,9 @@ def run(*args, **kwargs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out-dir", type=Path, default=ROOT / "target/web")
-    dest = parser.parse_args().out_dir.resolve()
+    parser.add_argument("--keep-names", action="store_true", help="Retain WASM symbol names for debugging and profiling")
+    args = parser.parse_args()
+    dest = args.out_dir.resolve()
     lock = tomllib.loads((ROOT / "Cargo.lock").read_text())
     version = next(p["version"] for p in lock["package"] if p["name"] == "wasm-bindgen")
     tool = os.environ.get("WASM_BINDGEN", "wasm-bindgen")
@@ -35,8 +37,10 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         assets = Path(tmp) / "assets"
         assets.mkdir()
-        run(tool, str(target / "wasm32-unknown-unknown/release/rsdraw_web.wasm"), "--target", "web",
-            "--no-typescript", "--out-dir", str(assets / "pkg"))
+        bindgen_args = ["--target", "web", "--no-typescript", "--out-dir", str(assets / "pkg")]
+        if not args.keep_names:
+            bindgen_args.append("--remove-name-section")
+        run(tool, str(target / "wasm32-unknown-unknown/release/rsdraw_web.wasm"), *bindgen_args)
         for name in ("app.js", "display.js", "style.css"):
             shutil.copyfile(WEB / name, assets / name)
         licenses = assets / "licenses"

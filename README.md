@@ -83,6 +83,9 @@ Open `http://127.0.0.1:8794/`. The header shows the active renderer. For testing
 Deploy the generated index and its referenced assets directory together on an HTTPS static
 host. Their relative URLs also work under a subdirectory such as `/rsdraw/`.
 
+The default build omits the WASM symbol names to reduce the first download. For named
+stack traces and profiling, run `python3 web/build.py --keep-names --out-dir target/web-debug`.
+
 For browser tests, run `npm ci --prefix web`, install Chromium with Playwright, and run
 `npm --prefix web run test:editor` and `npm --prefix web run test:renderers` with the
 local server running. The renderer test needs a browser with working WebGPU and WebGL2.
