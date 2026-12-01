@@ -1,3 +1,4 @@
 /target
 /web/node_modules
 .DS_Store
+/web/__pycache__/

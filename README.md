@@ -7,9 +7,10 @@ It uses the [Linebender](https://linebender.org) stack: Xilem and Masonry for th
 
 ![The rsdraw window with shapes, an arrow, a note, the toolbar and the style panel](docs/screenshot.png)
 
-Version 0.1 implements a subset of the tools and interactions in [tldraw](https://www.tldraw.com)
-in Rust. The original implementation used the public app as a visual reference.
-This repository contains no tldraw source code, icons or other assets.
+rsdraw is an independent project. Version 0.1 implements a subset of the interactions
+in [tldraw](https://www.tldraw.com). The original development session used the public app
+as a visual reference. rsdraw defines its toolbar icons in Rust and uses its own renderer.
+The [provenance notes](docs/provenance.md) trace the bundled fonts and freehand drawing method.
 
 ## Status
 

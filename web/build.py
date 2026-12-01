@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 import tomllib
 
+from notices import write_notices
+
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
 
@@ -32,7 +34,9 @@ def main():
     env["CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS"] = (
         env.get("CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS", "") + " -C target-feature=+simd128"
     ).strip()
-    run("cargo", "build", "--locked", "--release", "--target", "wasm32-unknown-unknown", "-p", "rsdraw_web", env=env)
+    build = run("cargo", "build", "--locked", "--release", "--target", "wasm32-unknown-unknown",
+                "-p", "rsdraw_web", "--message-format=json-render-diagnostics",
+                env=env, stdout=subprocess.PIPE, text=True)
     dest.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         assets = Path(tmp) / "assets"
@@ -43,10 +47,7 @@ def main():
         run(tool, str(target / "wasm32-unknown-unknown/release/rsdraw_web.wasm"), *bindgen_args)
         for name in ("app.js", "display.js", "style.css"):
             shutil.copyfile(WEB / name, assets / name)
-        licenses = assets / "licenses"
-        licenses.mkdir()
-        for path in [ROOT / "LICENSE", *(ROOT / "assets/fonts").glob("*OFL.txt")]:
-            shutil.copy(path, licenses)
+        write_notices(assets / "licenses", build.stdout, target / "wasm32-unknown-unknown", lock)
         digest = hashlib.sha256()
         for path in sorted(assets.rglob("*")):
             if path.is_file():
