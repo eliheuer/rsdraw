@@ -96,13 +96,16 @@ impl CanvasWidget {
     }
 
     /// Bring the window up to date after input.
-    fn after_input(&mut self, ctx: &mut EventCtx<'_>) {
-        ctx.request_render();
+    fn after_input(&mut self, ctx: &mut EventCtx<'_>, repaint: bool) {
         let cursor = self.app.cursor();
         if cursor != self.cursor {
             self.cursor = cursor;
             ctx.request_cursor_icon_change();
         }
+        if !repaint {
+            return;
+        }
+        ctx.request_paint_only();
         let title = self.app.title();
         if title != self.title {
             self.title.clone_from(&title);
@@ -162,6 +165,7 @@ impl Widget for CanvasWidget {
         _props: &mut PropertiesMut<'_>,
         event: &PointerEvent,
     ) {
+        let mut repaint = true;
         match event {
             PointerEvent::Down(PointerButtonEvent {
                 button: pressed,
@@ -180,7 +184,7 @@ impl Widget for CanvasWidget {
             }
             PointerEvent::Move(PointerUpdate { current, .. }) => {
                 let at = ctx.local_position(current.position);
-                self.app.pointer_move(at, modifiers(current.modifiers));
+                repaint = self.app.pointer_move(at, modifiers(current.modifiers));
             }
             PointerEvent::Up(PointerButtonEvent {
                 button: released,
@@ -214,7 +218,7 @@ impl Widget for CanvasWidget {
             }
             _ => return,
         }
-        self.after_input(ctx);
+        self.after_input(ctx, repaint);
     }
 
     fn on_text_event(
@@ -245,7 +249,7 @@ impl Widget for CanvasWidget {
             }
             _ => return,
         }
-        self.after_input(ctx);
+        self.after_input(ctx, true);
     }
 
     fn on_anim_frame(
@@ -254,8 +258,22 @@ impl Widget for CanvasWidget {
         _props: &mut PropertiesMut<'_>,
         interval: u64,
     ) {
-        self.animating = self.app.editor.tick(interval as f64 / 1e9);
-        ctx.request_paint_only();
+        let editor = &mut self.app.editor;
+        let had_laser = !editor.laser.is_empty();
+        let caret_was_visible = editor
+            .editing
+            .as_ref()
+            .is_some_and(|edit| edit.caret_visible());
+        self.animating = editor.tick(interval as f64 / 1e9);
+        if had_laser
+            || editor
+                .editing
+                .as_ref()
+                .is_some_and(|edit| edit.caret_visible())
+                != caret_was_visible
+        {
+            ctx.request_paint_only();
+        }
         if self.animating {
             ctx.request_anim_frame();
         }

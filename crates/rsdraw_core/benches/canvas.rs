@@ -1,0 +1,138 @@
+// Copyright 2026 the rsdraw Authors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Steady-state timings for interactive editor operations.
+
+use std::hint::black_box;
+use std::sync::Arc;
+use std::time::Instant;
+
+use rsdraw_core::Editor;
+use rsdraw_core::editor::{Key, Modifiers, PointerButton};
+use rsdraw_core::freehand::InkPoint;
+use rsdraw_core::geo::GeoKind;
+use rsdraw_core::imaging::Painter;
+use rsdraw_core::imaging::record::Scene;
+use rsdraw_core::kurbo::Point;
+use rsdraw_core::shape::{Shape, ShapeKind};
+use rsdraw_core::style::{FillStyle, Style};
+
+fn measure(label: &str, iterations: u32, mut operation: impl FnMut()) {
+    operation();
+    let mut samples = [0.0; 7];
+    for sample in &mut samples {
+        let start = Instant::now();
+        for _ in 0..iterations {
+            operation();
+        }
+        *sample = start.elapsed().as_secs_f64() * 1e6 / f64::from(iterations);
+    }
+    samples.sort_by(f64::total_cmp);
+    println!("{label}: {:.2} µs/op (median)", samples[samples.len() / 2]);
+}
+
+fn add(editor: &mut Editor, x: f64, y: f64, kind: ShapeKind) {
+    let id = editor.document.allocate_id();
+    editor.document.pages[0].shapes.push(Arc::new(Shape {
+        id,
+        x,
+        y,
+        rotation: 0.0,
+        style: Style {
+            fill: FillStyle::Fill,
+            ..Style::default()
+        },
+        seed: id.0 as u32,
+        kind,
+    }));
+}
+
+fn main() {
+    let mut board = Editor::new();
+    for i in 0..4096 {
+        add(
+            &mut board,
+            f64::from(i % 64) * 32.0,
+            f64::from(i / 64) * 32.0,
+            ShapeKind::Geo {
+                geo: GeoKind::Rectangle,
+                w: 24.0,
+                h: 24.0,
+                text: String::new(),
+            },
+        );
+    }
+    let front = board.current_page().shapes.last().unwrap().page_center();
+    assert_eq!(
+        board.shape_at(front).unwrap().0,
+        board.current_page().shapes.last().unwrap().id
+    );
+    measure("Hit the front rectangle on a 4,096-shape page", 500, || {
+        black_box(board.shape_at(black_box(front)));
+    });
+    measure("Miss all 4,096 rectangles", 32, || {
+        black_box(board.shape_at(black_box(Point::new(-10.0, -10.0))));
+    });
+    board.selection = board
+        .current_page()
+        .shapes
+        .iter()
+        .step_by(2)
+        .map(|s| s.id)
+        .collect();
+    measure("Summarize styles for 2,048 selected rectangles", 32, || {
+        black_box(board.style_summary());
+    });
+    board.select_none();
+    let mods = Modifiers::default();
+    board.pointer_down(Point::new(-10.0, -10.0), PointerButton::Primary, mods, 1);
+    let corner = Point::new(2050.0, 2050.0);
+    measure("Brush-select all 4,096 rectangles", 16, || {
+        board.pointer_move(black_box(corner), mods);
+        black_box(&board.selection);
+    });
+    assert_eq!(board.selection.len(), 4096);
+
+    let mut ink = Editor::new();
+    for i in 0..200 {
+        let points = (0..256)
+            .map(|j| {
+                let x = f64::from(j);
+                InkPoint::new(x, (x / 10.0).sin() * 5.0)
+            })
+            .collect();
+        add(
+            &mut ink,
+            f64::from(i % 4) * 275.0,
+            8.0 + f64::from(i / 4) * 15.0,
+            ShapeKind::Draw {
+                points,
+                closed: false,
+                complete: true,
+            },
+        );
+    }
+    let mut scene = Scene::new();
+    measure(
+        "Record 200 visible, unchanged 256-point strokes",
+        16,
+        || {
+            scene.clear();
+            ink.paint(&mut Painter::new(&mut scene));
+            black_box(&scene);
+        },
+    );
+
+    let mut text = Editor::new();
+    text.paste(&"A line of editable text.\n".repeat(160));
+    text.begin_editing(text.selection[0], false);
+    assert!(text.editing.is_some());
+    measure(
+        "Move caret left and right in a 160-line label",
+        1000,
+        || {
+            black_box(text.key_down(Key::Left, mods));
+            black_box(text.key_down(Key::Right, mods));
+        },
+    );
+}

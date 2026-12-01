@@ -56,6 +56,9 @@ To run the tests:
 cargo test --workspace
 ```
 
+To measure hit testing, selection, stroke rendering, and text editing in a release build, run
+`cargo bench -p rsdraw_core --bench canvas`. The benchmark reports the median elapsed time per operation.
+
 ## Structure
 
 The workspace has two crates.

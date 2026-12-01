@@ -3,12 +3,15 @@
 
 //! The selection frame, its handles, and hit testing.
 
+use std::sync::Arc;
+
 use kurbo::{Affine, Point, Rect, Vec2};
 
 use super::Editor;
 use super::input::Interaction;
 use crate::label::{FRAME_HEADING_HEIGHT, label_box};
 use crate::shape::{ArrowBody, Hit, Shape, ShapeId, ShapeKind, bounds_of};
+use crate::text::TextEngine;
 
 /// The rectangle around the selection. It is rotated when every selected shape has the
 /// same rotation.
@@ -221,8 +224,8 @@ impl Editor {
             .is_some_and(|frame| frame.rect.contains(Affine::rotate(-frame.rotation) * page))
     }
 
-    fn hit_shape(&mut self, shape: &Shape, page: Point, margin: f64) -> Option<Hit> {
-        let local = shape.transform().inverse() * page;
+    fn hit_shape(shape: &Shape, page: Point, margin: f64, text: &mut TextEngine) -> Option<Hit> {
+        let local = shape.to_local(page);
         if let Some(hit) = shape.hit_test(local, margin) {
             return Some(hit);
         }
@@ -231,7 +234,7 @@ impl Editor {
             shape.kind,
             ShapeKind::Frame { .. } | ShapeKind::Arrow { .. }
         ) && shape.text().is_some_and(|t| !t.is_empty())
-            && let Some(label) = label_box(shape, &mut self.text)
+            && let Some(label) = label_box(shape, text)
         {
             let mut rect = Rect::from_origin_size(label.origin, label.size);
             if matches!(shape.kind, ShapeKind::Frame { .. }) {
@@ -250,10 +253,10 @@ impl Editor {
     /// shape that merely contains the point, and among hollow shapes the smallest wins.
     pub fn shape_at(&mut self, page: Point) -> Option<(ShapeId, Hit)> {
         let margin = 4.0 / self.camera().zoom;
-        let shapes = self.current_page().shapes.clone();
+        let shapes = &self.document.pages[self.page].shapes;
         let mut hollow: Option<(ShapeId, f64)> = None;
         for shape in shapes.iter().rev() {
-            match self.hit_shape(shape, page, margin) {
+            match Self::hit_shape(shape, page, margin, &mut self.text) {
                 Some(Hit::Solid) => return Some((shape.id, Hit::Solid)),
                 Some(Hit::Hollow) => {
                     let area = shape.local_bounds().area();
@@ -269,10 +272,12 @@ impl Editor {
 
     /// Every shape whose paint is within `margin` of a page point.
     pub(crate) fn shapes_touching(&mut self, page: Point, margin: f64) -> Vec<ShapeId> {
-        let shapes = self.current_page().shapes.clone();
+        let shapes = &self.document.pages[self.page].shapes;
         shapes
             .iter()
-            .filter(|shape| self.hit_shape(shape, page, margin) == Some(Hit::Solid))
+            .filter(|shape| {
+                Self::hit_shape(shape, page, margin, &mut self.text) == Some(Hit::Solid)
+            })
             .map(|shape| shape.id)
             .collect()
     }
@@ -281,7 +286,7 @@ impl Editor {
     /// `scale` around it.
     pub(crate) fn resize_shapes(
         &mut self,
-        initial: &[Shape],
+        initial: &[(usize, Arc<Shape>)],
         frame: &SelectionFrame,
         anchor: Point,
         scale: Vec2,
@@ -290,11 +295,11 @@ impl Editor {
             * Affine::scale_non_uniform(scale.x, scale.y)
             * Affine::translate(-anchor.to_vec2());
         let in_page = frame.to_page() * in_frame * frame.to_page().inverse();
-        for original in initial {
+        for (index, original) in initial {
             let transform = original.transform();
             let local = transform.inverse() * in_page * transform;
             let c = local.as_coeffs();
-            let mut shape = original.clone();
+            let mut shape = (**original).clone();
             if c[1].abs() < 1e-6 && c[2].abs() < 1e-6 {
                 shape.apply_local_affine(local);
             } else {
@@ -312,7 +317,7 @@ impl Editor {
                 shape.x += shift.x;
                 shape.y += shift.y;
             }
-            self.update(original.id, |target| *target = shape);
+            self.update_with_hint(original.id, Some(*index), |target| *target = shape);
         }
     }
 }

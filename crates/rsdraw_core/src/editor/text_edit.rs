@@ -4,7 +4,7 @@
 //! Editing the text of a shape with Parley's plain text editor.
 
 use kurbo::Point;
-use parley::PlainEditor;
+use parley::{PlainEditor, PlainEditorDriver};
 
 use super::input::Key;
 use super::{Editor, Modifiers};
@@ -48,14 +48,14 @@ impl Editor {
     /// Start editing. With `mark` false, the edit joins the undo step that the caller
     /// has already marked.
     pub(crate) fn edit_shape(&mut self, id: ShapeId, select_all: bool, mark: bool) {
-        let Some(text) = self.shape(id).and_then(|s| s.text()).map(str::to_owned) else {
+        let Some(text) = self.shape(id).and_then(|s| s.text()) else {
             return;
         };
+        let mut editor = PlainEditor::new(16.0);
+        editor.set_text(text);
         if mark {
             self.mark();
         }
-        let mut editor = PlainEditor::new(16.0);
-        editor.set_text(&text);
         self.editing = Some(TextEdit {
             shape: id,
             editor,
@@ -92,9 +92,8 @@ impl Editor {
         self.commit();
     }
 
-    /// Copy the editor text into the shape, then give the editor the layout settings that
-    /// the shape now has.
-    pub(crate) fn sync_edit_layout(&mut self) {
+    /// Copy a text edit into the shape and update its layout.
+    fn sync_edit_text(&mut self) {
         let Some(edit) = &self.editing else {
             return;
         };
@@ -105,17 +104,21 @@ impl Editor {
                 *target = text;
             }
         });
+        self.sync_edit_layout();
+    }
+
+    /// Give the editor the layout settings of the shape.
+    pub(crate) fn sync_edit_layout(&mut self) {
         let Some(label) = self.edit_label() else {
             return;
         };
-        let styles = self.text.styles(&label.spec);
         let Some(edit) = &mut self.editing else {
             return;
         };
         if edit.spec != Some(label.spec) {
             edit.spec = Some(label.spec);
             let set = edit.editor.edit_styles();
-            for style in styles {
+            for style in self.text.styles(&label.spec) {
                 set.insert(style);
             }
             edit.editor
@@ -134,7 +137,7 @@ impl Editor {
             edit.editor
                 .driver(&mut self.text.font_cx, &mut self.text.layout_cx)
                 .insert_or_replace_selection(text);
-            self.sync_edit_layout();
+            self.sync_edit_text();
         }
     }
 
@@ -150,19 +153,12 @@ impl Editor {
         let mut driver = edit
             .editor
             .driver(&mut self.text.font_cx, &mut self.text.layout_cx);
+        if apply_text_key(&mut driver, key, mods) {
+            self.sync_edit_text();
+            return true;
+        }
         let word = mods.alt;
         match key {
-            Key::Escape => {}
-            Key::Enter => driver.insert_or_replace_selection("\n"),
-            Key::Tab => driver.insert_or_replace_selection("\t"),
-            Key::Backspace if mods.command => {
-                driver.select_to_line_start();
-                driver.delete_selection();
-            }
-            Key::Backspace if word => driver.backdelete_word(),
-            Key::Backspace => driver.backdelete(),
-            Key::Delete if word => driver.delete_word(),
-            Key::Delete => driver.delete(),
             Key::Left => match (mods.shift, mods.command, word) {
                 (true, true, _) => driver.select_to_line_start(),
                 (false, true, _) => driver.move_to_line_start(),
@@ -197,14 +193,9 @@ impl Editor {
             Key::End => driver.move_to_line_end(),
             Key::Char('a') if mods.command => driver.select_all(),
             // The host handles copy, cut, paste, undo and redo.
-            Key::Char(_) if mods.command => return false,
-            Key::Char(c) => {
-                let mut buffer = [0_u8; 4];
-                driver.insert_or_replace_selection(c.encode_utf8(&mut buffer));
-            }
-            Key::Space => driver.insert_or_replace_selection(" "),
+            _ => return false,
         }
-        self.sync_edit_layout();
+        edit.idle = 0.0;
         true
     }
 
@@ -234,4 +225,27 @@ impl Editor {
             edit.idle = 0.0;
         }
     }
+}
+
+/// Apply a key that inserts or deletes text. Navigation only changes the selection.
+fn apply_text_key(driver: &mut PlainEditorDriver<'_, Ink>, key: Key, mods: Modifiers) -> bool {
+    match key {
+        Key::Enter => driver.insert_or_replace_selection("\n"),
+        Key::Tab => driver.insert_or_replace_selection("\t"),
+        Key::Backspace if mods.command => {
+            driver.select_to_line_start();
+            driver.delete_selection();
+        }
+        Key::Backspace if mods.alt => driver.backdelete_word(),
+        Key::Backspace => driver.backdelete(),
+        Key::Delete if mods.alt => driver.delete_word(),
+        Key::Delete => driver.delete(),
+        Key::Char(c) if !mods.command => {
+            let mut buffer = [0_u8; 4];
+            driver.insert_or_replace_selection(c.encode_utf8(&mut buffer));
+        }
+        Key::Space => driver.insert_or_replace_selection(" "),
+        _ => return false,
+    }
+    true
 }

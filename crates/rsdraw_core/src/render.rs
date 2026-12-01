@@ -7,7 +7,7 @@ use imaging::{BlurredRoundedRect, Composite, GroupRef, PaintSink, Painter};
 use kurbo::{Affine, BezPath, Cap, Circle, Join, Line, Point, Rect, Shape as _, Stroke, Vec2};
 use peniko::Color;
 
-use crate::freehand::{StrokeOptions, open_smooth_path, stroke_path};
+use crate::freehand::{StrokeOptions, stroke_path};
 use crate::geo::{self, Outline};
 use crate::label::label_box;
 use crate::shape::{ArrowBody, NOTE_SIZE, Shape, ShapeKind};
@@ -23,6 +23,19 @@ pub struct PaintOptions {
     pub opacity: f64,
     /// Leave out the text, because the text editor paints it.
     pub skip_text: bool,
+}
+
+/// Local-space paths of a draw or highlighter stroke, built only when its style needs them.
+#[derive(Default)]
+pub(crate) struct InkPaths {
+    centerline: Option<BezPath>,
+    pressure_outline: Option<BezPath>,
+}
+
+impl InkPaths {
+    fn centerline(&mut self, shape: &Shape) -> &BezPath {
+        self.centerline.get_or_insert_with(|| shape.outline_path())
+    }
 }
 
 /// A value from -1 to 1 that depends only on `seed` and `index`.
@@ -231,6 +244,7 @@ fn paint_body<S: PaintSink + ?Sized>(
     theme: &Theme,
     engine: &mut TextEngine,
     options: &PaintOptions,
+    ink: &mut InkPaths,
 ) {
     let transform = options.view * shape.transform();
     let style = &shape.style;
@@ -267,38 +281,36 @@ fn paint_body<S: PaintSink + ?Sized>(
             closed,
             complete,
         } => {
-            let centers: Vec<Point> = points.iter().map(|p| p.point()).collect();
             if *closed && style.fill != FillStyle::None {
-                let mut inside = open_smooth_path(&centers);
-                inside.close_path();
-                paint_fill(painter, &inside, shape, theme, transform);
+                paint_fill(painter, ink.centerline(shape), shape, theme, transform);
             }
             if style.dash == DashStyle::Draw {
-                let path = stroke_path(points, &freehand_options(width, *complete));
-                painter
-                    .fill(&path, colors.solid)
-                    .transform(transform)
-                    .draw();
+                let path: &BezPath = ink.pressure_outline.get_or_insert_with(|| {
+                    stroke_path(points, &freehand_options(width, *complete))
+                });
+                painter.fill(path, colors.solid).transform(transform).draw();
             } else {
-                let mut path = open_smooth_path(&centers);
-                if *closed {
-                    path.close_path();
-                }
                 painter
-                    .stroke(&path, &stroke_for(style.dash, width), colors.solid)
+                    .stroke(
+                        ink.centerline(shape),
+                        &stroke_for(style.dash, width),
+                        colors.solid,
+                    )
                     .transform(transform)
                     .draw();
             }
         }
-        ShapeKind::Highlight { points, .. } => {
-            let centers: Vec<Point> = points.iter().map(|p| p.point()).collect();
-            let path = open_smooth_path(&centers);
+        ShapeKind::Highlight { .. } => {
             let stroke = Stroke::new(style.size.highlight_width())
                 .with_caps(Cap::Round)
                 .with_join(Join::Round);
             let alpha = if theme.dark { 0.35 } else { 0.5 };
             painter
-                .stroke(&path, &stroke, with_opacity(colors.highlight, alpha))
+                .stroke(
+                    ink.centerline(shape),
+                    &stroke,
+                    with_opacity(colors.highlight, alpha),
+                )
                 .transform(transform)
                 .draw();
         }
@@ -421,16 +433,34 @@ pub fn paint_shape<S: PaintSink + ?Sized>(
     engine: &mut TextEngine,
     options: &PaintOptions,
 ) {
+    paint_shape_with_ink(
+        painter,
+        shape,
+        theme,
+        engine,
+        options,
+        &mut InkPaths::default(),
+    );
+}
+
+pub(crate) fn paint_shape_with_ink<S: PaintSink + ?Sized>(
+    painter: &mut Painter<'_, S>,
+    shape: &Shape,
+    theme: &Theme,
+    engine: &mut TextEngine,
+    options: &PaintOptions,
+    ink: &mut InkPaths,
+) {
     let opacity = (shape.style.opacity * options.opacity).clamp(0.0, 1.0);
     if opacity >= 0.999 {
-        paint_body(painter, shape, theme, engine, options);
+        paint_body(painter, shape, theme, engine, options, ink);
     } else {
         let composite = Composite {
             alpha: opacity as f32,
             ..Composite::default()
         };
         painter.with_group(GroupRef::new().with_composite(composite), |p| {
-            paint_body(p, shape, theme, engine, options);
+            paint_body(p, shape, theme, engine, options, ink);
         });
     }
 }

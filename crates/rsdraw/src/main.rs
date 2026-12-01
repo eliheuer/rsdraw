@@ -10,10 +10,10 @@ mod widget;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use rsdraw_core::editor::rasterize;
+use rsdraw_core::editor::rasterize_scaled;
 use rsdraw_core::imaging::Painter;
-use rsdraw_core::imaging::record::{Scene, replay_transformed};
-use rsdraw_core::kurbo::{Affine, Size};
+use rsdraw_core::imaging::record::Scene;
+use rsdraw_core::kurbo::Size;
 use winit::dpi::LogicalSize;
 use xilem::{AppState, EventLoop, WindowId, Xilem, window};
 
@@ -37,10 +37,9 @@ impl AppState for WindowState {
 pub(crate) fn render(app: &mut App, scale: f64) -> rsdraw_core::image::RgbaImage {
     let mut frame = Scene::new();
     app.paint(&mut Painter::new(&mut frame));
-    let mut scaled = Scene::new();
-    replay_transformed(&frame, &mut scaled, Affine::scale(scale));
-    rasterize(
-        &mut scaled,
+    rasterize_scaled(
+        &frame,
+        scale,
         (app.size.width * scale).ceil() as u32,
         (app.size.height * scale).ceil() as u32,
     )

@@ -5,6 +5,7 @@
 //!
 //! The fonts are compiled into the library, so a drawing looks the same on every machine.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -60,7 +61,8 @@ impl TextSpec {
     }
 }
 
-type LayoutKey = (String, Face, u64, Option<u64>, Align);
+type LayoutStyle = (Face, u64, Option<u64>, Align);
+type LayoutKey<'a> = (Cow<'a, str>, LayoutStyle);
 
 /// The font collection and a cache of laid-out text.
 pub struct TextEngine {
@@ -69,7 +71,7 @@ pub struct TextEngine {
     /// The Parley layout context, shared with the text editor.
     pub layout_cx: LayoutContext<Ink>,
     families: HashMap<&'static str, &'static str>,
-    cache: HashMap<LayoutKey, Rc<Layout<Ink>>>,
+    cache: HashMap<LayoutKey<'static>, Rc<Layout<Ink>>>,
 }
 
 const DRAW_FONT: &[u8] = include_bytes!("../../../assets/fonts/ShantellSans-Variable.ttf");
@@ -152,14 +154,13 @@ impl TextEngine {
 
     /// Lay out `text`, or return the cached layout.
     pub fn layout(&mut self, text: &str, spec: &TextSpec) -> Rc<Layout<Ink>> {
-        let key: LayoutKey = (
-            text.to_owned(),
+        let style = (
             spec.face,
             spec.size.to_bits(),
             spec.max_width.map(f64::to_bits),
             spec.align,
         );
-        if let Some(found) = self.cache.get(&key) {
+        if let Some(found) = self.cache.get(&(Cow::Borrowed(text), style)) {
             return found.clone();
         }
         let styles = self.styles(spec);
@@ -180,7 +181,8 @@ impl TextEngine {
         if self.cache.len() > 4096 {
             self.cache.clear();
         }
-        self.cache.insert(key, layout.clone());
+        self.cache
+            .insert((Cow::Owned(text.to_owned()), style), layout.clone());
         layout
     }
 
@@ -225,32 +227,23 @@ pub fn draw_layout(
             let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
                 continue;
             };
-            let mut x = glyph_run.offset();
-            let y = glyph_run.baseline();
             let run = glyph_run.run();
             let glyph_transform = run
                 .synthesis()
                 .skew()
                 .map(|angle| Affine::skew(f64::from(angle.to_radians().tan()), 0.0));
-            let glyphs: Vec<Glyph> = glyph_run
-                .glyphs()
-                .map(|glyph| {
-                    let positioned = Glyph {
-                        id: glyph.id,
-                        x: x + glyph.x,
-                        y: y + glyph.y,
-                    };
-                    x += glyph.advance;
-                    positioned
-                })
-                .collect();
+            let glyphs = glyph_run.positioned_glyphs().map(|glyph| Glyph {
+                id: glyph.id,
+                x: glyph.x,
+                y: glyph.y,
+            });
             painter
                 .glyphs(run.font(), color)
                 .transform(transform)
                 .glyph_transform(glyph_transform)
                 .font_size(run.font_size())
                 .normalized_coords(run.normalized_coords())
-                .draw(&peniko::Style::Fill(Fill::NonZero), glyphs.iter().copied());
+                .draw(&peniko::Style::Fill(Fill::NonZero), glyphs);
         }
     }
 }

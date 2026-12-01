@@ -12,10 +12,11 @@ mod select;
 mod text_edit;
 
 pub use self::input::{Cursor, Key, PointerButton};
-pub use self::paint::rasterize;
+pub use self::paint::{rasterize, rasterize_scaled};
 pub use self::select::{Handle, SelectionFrame};
 pub use self::text_edit::TextEdit;
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use kurbo::{Point, Rect, Size, Vec2};
@@ -163,6 +164,16 @@ struct ClipboardPayload {
     shapes: Vec<Shape>,
 }
 
+/// Test membership repeatedly during a page traversal. Small selections fit in a
+/// few comparisons without allocating a set.
+fn id_membership(ids: &[ShapeId]) -> impl Fn(ShapeId) -> bool + '_ {
+    let set = (ids.len() > 16).then(|| ids.iter().copied().collect::<HashSet<_>>());
+    move |id| match &set {
+        Some(set) => set.contains(&id),
+        None => ids.contains(&id),
+    }
+}
+
 /// The editor state.
 pub struct Editor {
     /// The drawing.
@@ -188,6 +199,7 @@ pub struct Editor {
     pub history: History,
     /// Fonts and text layout.
     pub text: TextEngine,
+    ink_cache: Vec<paint::CachedInk>,
     /// The size of the canvas in screen pixels.
     pub viewport: Size,
     pub(crate) interaction: Interaction,
@@ -233,6 +245,7 @@ impl Editor {
             show_grid: false,
             history: History::default(),
             text: TextEngine::new(),
+            ink_cache: Vec::new(),
             viewport: Size::new(1280.0, 800.0),
             interaction: Interaction::Idle,
             pointer: Point::ZERO,
@@ -281,19 +294,37 @@ impl Editor {
 
     /// The selected shapes, in drawing order.
     pub fn selected_shapes(&self) -> Vec<&Shape> {
+        if self.selection.is_empty() {
+            return Vec::new();
+        }
+        let selected = id_membership(&self.selection);
         self.current_page()
             .shapes
             .iter()
-            .filter(|s| self.selection.contains(&s.id))
+            .filter(|s| selected(s.id))
             .map(|s| &**s)
             .collect()
     }
 
     /// Change the shape with `id`, then bring its text size up to date.
     pub(crate) fn update(&mut self, id: ShapeId, change: impl FnOnce(&mut Shape)) {
+        self.update_with_hint(id, None, change);
+    }
+
+    /// During a drag, the original index usually still points to the same shape.
+    fn update_with_hint(
+        &mut self,
+        id: ShapeId,
+        index: Option<usize>,
+        change: impl FnOnce(&mut Shape),
+    ) {
         self.unsaved = true;
         let page = &mut self.document.pages[self.page];
-        if let Some(shape) = page.get_mut(id) {
+        let index = index
+            .filter(|&i| page.shapes.get(i).is_some_and(|s| s.id == id))
+            .or_else(|| page.index_of(id));
+        if let Some(i) = index {
+            let shape = Arc::make_mut(&mut page.shapes[i]);
             change(shape);
             if matches!(shape.kind, ShapeKind::Text { .. }) {
                 refresh_text_size(shape, &mut self.text);
@@ -404,9 +435,8 @@ impl Editor {
         self.end_editing();
         self.mark();
         let selection = std::mem::take(&mut self.selection);
-        self.page_mut()
-            .shapes
-            .retain(|s| !selection.contains(&s.id));
+        let selected = id_membership(&selection);
+        self.page_mut().shapes.retain(|s| !selected(s.id));
         self.hover = None;
     }
 
@@ -443,9 +473,10 @@ impl Editor {
             return;
         }
         self.mark();
-        let selection = self.selection.clone();
-        let shapes = &mut self.page_mut().shapes;
-        let is_selected = |s: &Arc<Shape>| selection.contains(&s.id);
+        self.unsaved = true;
+        let selected = id_membership(&self.selection);
+        let shapes = &mut self.document.pages[self.page].shapes;
+        let is_selected = |s: &Arc<Shape>| selected(s.id);
         if to_end {
             let (mut picked, mut rest): (Vec<_>, Vec<_>) =
                 shapes.drain(..).partition(|s| is_selected(s));
@@ -469,6 +500,7 @@ impl Editor {
                 }
             }
         }
+        drop(selected);
         self.commit();
     }
 

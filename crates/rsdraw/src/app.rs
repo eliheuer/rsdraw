@@ -1272,14 +1272,15 @@ impl App {
         self.editor.pointer_down(at, button, mods, clicks);
     }
 
-    pub(crate) fn pointer_move(&mut self, at: Point, mods: Modifiers) {
-        self.pointer = at;
+    /// Move the pointer and report whether the canvas or interface needs repainting.
+    pub(crate) fn pointer_move(&mut self, at: Point, mods: Modifiers) -> bool {
+        let previous = std::mem::replace(&mut self.pointer, at);
         if self.canvas_drag {
             self.editor.pointer_move(at, mods);
-            return;
+            return true;
         }
+        let layout = self.layout();
         if self.pressed == Some(Action::OpacitySlider) {
-            let layout = self.layout();
             if let Some(item) = layout
                 .items
                 .iter()
@@ -1287,13 +1288,16 @@ impl App {
             {
                 self.set_opacity_from_pointer(item.rect);
             }
-            return;
+            return true;
         }
-        if self.pressed.is_some() || self.layout().covers(at) {
+        let old_hover = self.editor.hover;
+        if self.pressed.is_some() || layout.covers(at) {
             self.editor.hover = None;
-            return;
+        } else {
+            self.editor.pointer_move(at, mods);
         }
-        self.editor.pointer_move(at, mods);
+        let hovered_item = |point| layout.item_at(point).map(|item| item.rect);
+        old_hover != self.editor.hover || hovered_item(previous) != hovered_item(at)
     }
 
     pub(crate) fn pointer_up(&mut self, at: Point, button: PointerButton, mods: Modifiers) {
@@ -1428,6 +1432,24 @@ mod tests {
         drag(&mut app, (300.0, 200.0), (500.0, 320.0));
         assert_eq!(app.editor.current_page().shapes.len(), 1);
         assert_eq!(app.editor.tool, Tool::Select);
+    }
+
+    #[test]
+    fn idle_motion_repaints_when_the_hover_target_changes() {
+        let mut app = App::new(true);
+        let canvas = Point::new(300.0, 300.0);
+        assert!(!app.pointer_move(canvas, NONE));
+        let button = Point::from(center_of(&app, Action::OpenMenu(Menu::Main)));
+        assert!(app.pointer_move(button, NONE));
+        assert!(!app.pointer_move(button + Vec2::new(1.0, 0.0), NONE));
+        assert!(app.pointer_move(canvas, NONE));
+
+        app.perform(Action::Tool(Tool::Geo(GeoKind::Rectangle)));
+        drag(&mut app, (100.0, 100.0), (200.0, 200.0));
+        click(&mut app, (300.0, 300.0));
+        assert!(app.pointer_move(Point::new(100.0, 150.0), NONE));
+        assert!(!app.pointer_move(Point::new(100.0, 152.0), NONE));
+        assert!(app.pointer_move(canvas, NONE));
     }
 
     #[test]

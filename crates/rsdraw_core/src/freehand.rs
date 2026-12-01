@@ -68,15 +68,6 @@ fn perpendicular(v: Vec2) -> Vec2 {
     Vec2::new(v.y, -v.x)
 }
 
-fn unit(v: Vec2) -> Vec2 {
-    let length = v.hypot();
-    if length < 1e-12 {
-        Vec2::ZERO
-    } else {
-        v / length
-    }
-}
-
 fn rotate_around(point: Point, center: Point, angle: f64) -> Point {
     let (sin, cos) = angle.sin_cos();
     let d = point - center;
@@ -87,20 +78,25 @@ fn rotate_around(point: Point, center: Point, angle: f64) -> Point {
 }
 
 fn stroke_points(points: &[InkPoint], options: &StrokeOptions) -> Vec<StrokePoint> {
-    let mut out = Vec::with_capacity(points.len());
     if points.is_empty() {
-        return out;
+        return Vec::new();
     }
     let t = 0.15 + (1.0 - options.streamline) * 0.85;
-    let mut input: Vec<InkPoint> = points.to_vec();
-    if input.len() == 1 {
-        let only = input[0];
-        input.push(InkPoint {
-            x: only.x + 1.0,
-            y: only.y + 1.0,
-            z: only.z,
-        });
-    }
+    let dot;
+    let input = if let [only] = points {
+        dot = [
+            *only,
+            InkPoint {
+                x: only.x + 1.0,
+                y: only.y + 1.0,
+                z: only.z,
+            },
+        ];
+        &dot[..]
+    } else {
+        points
+    };
+    let mut out = Vec::with_capacity(input.len());
     out.push(StrokePoint {
         point: input[0].point(),
         pressure: input[0].z,
@@ -133,7 +129,11 @@ fn stroke_points(points: &[InkPoint], options: &StrokeOptions) -> Vec<StrokePoin
         out.push(StrokePoint {
             point,
             pressure: raw.z,
-            vector: unit(prev - point),
+            vector: if distance < 1e-12 {
+                Vec2::ZERO
+            } else {
+                (prev - point) / distance
+            },
             distance,
             running,
         });
@@ -273,39 +273,37 @@ pub fn stroke_outline(points: &[InkPoint], options: &StrokeOptions) -> Vec<Point
             .collect();
     }
 
-    let mut start_cap = Vec::new();
-    for step in 1..=13 {
-        let t = step as f64 / 13.0;
-        start_cap.push(rotate_around(right[0], first_point, FIXED_PI * t));
-    }
-    let mut end_cap = Vec::new();
+    let mut outline = left;
+    let start_cap = right[0];
+    outline.reserve(28 + right.len() + 13);
     let direction = perpendicular(-last_sp.vector);
     let start = last_point + direction * radius;
     for step in 1..29 {
         let t = step as f64 / 29.0;
-        end_cap.push(rotate_around(start, last_point, FIXED_PI * 3.0 * t));
+        outline.push(rotate_around(start, last_point, FIXED_PI * 3.0 * t));
     }
-
-    let mut outline = left;
-    outline.extend(end_cap);
-    right.reverse();
-    outline.extend(right);
-    outline.extend(start_cap);
+    outline.extend(right.into_iter().rev());
+    for step in 1..=13 {
+        let t = step as f64 / 13.0;
+        outline.push(rotate_around(start_cap, first_point, FIXED_PI * t));
+    }
     outline
 }
 
 /// A closed path that passes smoothly through the midpoints of `points`.
 pub fn closed_smooth_path(points: &[Point]) -> BezPath {
-    let mut path = BezPath::new();
     let count = points.len();
     if count < 3 {
-        return path;
+        return BezPath::new();
     }
-    path.move_to(points[count - 1].midpoint(points[0]));
-    for index in 0..count {
-        let next = points[(index + 1) % count];
-        path.quad_to(points[index], points[index].midpoint(next));
+    let mut path = BezPath::with_capacity(count + 2);
+    let last = points[count - 1];
+    let start = last.midpoint(points[0]);
+    path.move_to(start);
+    for &[a, b] in points.array_windows() {
+        path.quad_to(a, a.midpoint(b));
     }
+    path.quad_to(last, start);
     path.close_path();
     path
 }

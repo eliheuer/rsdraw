@@ -100,6 +100,48 @@ fn a_corner_drag_resizes_and_a_brush_selects() {
 }
 
 #[test]
+fn dragging_follows_the_shape_if_the_page_is_reordered() {
+    let mut editor = Editor::new();
+    editor.set_tool(Tool::Geo(GeoKind::Rectangle));
+    drag(&mut editor, (50.0, 100.0), (150.0, 200.0));
+    editor.set_tool(Tool::Geo(GeoKind::Rectangle));
+    drag(&mut editor, (350.0, 100.0), (450.0, 200.0));
+    let selected = editor.selection[0];
+    editor.pointer_down(Point::new(400.0, 150.0), PointerButton::Primary, NONE, 1);
+    editor.pointer_move(Point::new(410.0, 160.0), NONE);
+    editor.document.pages[0].shapes.swap(0, 1);
+    let end = Point::new(420.0, 165.0);
+    editor.pointer_move(end, NONE);
+    editor.pointer_up(end, PointerButton::Primary, NONE);
+    let shapes = &editor.current_page().shapes;
+    assert_eq!(shapes[0].id, selected);
+    assert_eq!((shapes[0].x, shapes[0].y), (370.0, 115.0));
+    assert_eq!((shapes[1].x, shapes[1].y), (50.0, 100.0));
+}
+
+#[test]
+fn shrinking_a_shift_brush_keeps_only_its_original_selection_and_current_hits() {
+    let mut editor = Editor::new();
+    for x in [50.0, 250.0, 450.0] {
+        editor.set_tool(Tool::Geo(GeoKind::Rectangle));
+        drag(&mut editor, (x, 100.0), (x + 100.0, 200.0));
+    }
+    let shapes = &editor.current_page().shapes;
+    let (left, middle, right) = (shapes[0].id, shapes[1].id, shapes[2].id);
+    let shift = Modifiers {
+        shift: true,
+        ..NONE
+    };
+    editor.pointer_down(Point::ZERO, PointerButton::Primary, shift, 1);
+    editor.pointer_move(Point::new(560.0, 220.0), shift);
+    assert_eq!(editor.selection, [right, left, middle]);
+    let end = Point::new(180.0, 220.0);
+    editor.pointer_move(end, shift);
+    editor.pointer_up(end, PointerButton::Primary, shift);
+    assert_eq!(editor.selection, [right, left]);
+}
+
+#[test]
 fn text_is_typed_into_a_new_text_shape_as_one_undo_step() {
     let mut editor = Editor::new();
     editor.set_tool(Tool::Text);
@@ -111,6 +153,35 @@ fn text_is_typed_into_a_new_text_shape_as_one_undo_step() {
     assert!(shape.local_bounds().width() > 60.0);
     editor.undo();
     assert!(editor.current_page().shapes.is_empty());
+}
+
+#[test]
+fn moving_the_caret_only_changes_the_selection_until_text_is_typed() {
+    let mut editor = Editor::new();
+    editor.paste("plans");
+    let original = editor.current_page().shapes[0].clone();
+    editor.unsaved = false;
+    editor.begin_editing(original.id, false);
+    editor.key_down(
+        Key::Left,
+        Modifiers {
+            shift: true,
+            ..NONE
+        },
+    );
+    assert_eq!(editor.copy().as_deref(), Some("s"));
+    assert!(!editor.unsaved);
+    assert!(std::sync::Arc::ptr_eq(
+        &original,
+        &editor.current_page().shapes[0]
+    ));
+
+    editor.key_down(Key::Char('t'), NONE);
+    assert_eq!(editor.shape(original.id).unwrap().text(), Some("plant"));
+    assert!(editor.unsaved);
+    editor.end_editing();
+    editor.undo();
+    assert_eq!(editor.shape(original.id).unwrap().text(), Some("plans"));
 }
 
 #[test]

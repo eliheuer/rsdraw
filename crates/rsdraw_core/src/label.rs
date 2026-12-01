@@ -129,6 +129,9 @@ pub fn label_box(shape: &Shape, engine: &mut TextEngine) -> Option<LabelBox> {
 
 /// Set the stored size of a text shape from its content.
 pub fn refresh_text_size(shape: &mut Shape, engine: &mut TextEngine) {
+    if !matches!(shape.kind, ShapeKind::Text { .. }) {
+        return;
+    }
     let Some(label) = label_box(shape, engine) else {
         return;
     };

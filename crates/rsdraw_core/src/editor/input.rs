@@ -3,6 +3,9 @@
 
 //! Pointer and keyboard input, and what each tool does with it.
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use kurbo::{Affine, Point, Rect, Vec2};
 
 use super::select::{Handle, HandleSet, SelectionFrame};
@@ -80,6 +83,9 @@ pub enum Cursor {
     Rotate,
 }
 
+/// The original drawing-order indices and shapes shared across moves of one drag.
+pub(super) type DragShapes = Arc<[(usize, Arc<Shape>)]>;
+
 /// The gesture in progress.
 #[derive(Clone, Debug)]
 pub(crate) enum Interaction {
@@ -97,7 +103,7 @@ pub(crate) enum Interaction {
     /// Dragging the selection brush.
     Brushing {
         start: Point,
-        initial: Vec<ShapeId>,
+        initial: Arc<[ShapeId]>,
     },
     /// The button is down on a shape. A drag moves the selection.
     PointingShape {
@@ -109,12 +115,12 @@ pub(crate) enum Interaction {
     /// Moving the selection.
     Translating {
         start: Point,
-        initial: Vec<Shape>,
+        initial: DragShapes,
     },
     /// Resizing the selection.
     Resizing {
         handle: (i8, i8),
-        initial: Vec<Shape>,
+        initial: DragShapes,
         frame: SelectionFrame,
     },
     /// Rotating the selection.
@@ -122,7 +128,7 @@ pub(crate) enum Interaction {
         frame: SelectionFrame,
         start_angle: f64,
         delta: f64,
-        initial: Vec<Shape>,
+        initial: DragShapes,
     },
     /// Dragging a point of an arrow or a line.
     DraggingPoint {
@@ -225,11 +231,11 @@ impl Editor {
         if let Some(edit) = &self.editing {
             let id = edit.shape;
             let inside = self.shape(id).is_some_and(|shape| {
-                let local = shape.transform().inverse() * page;
+                let local = shape.to_local(page);
                 shape.local_bounds().inflate(8.0, 8.0).contains(local)
             }) || self.edit_label().is_some_and(|label| {
                 self.shape(id).is_some_and(|shape| {
-                    let local = shape.transform().inverse() * page;
+                    let local = shape.to_local(page);
                     Rect::from_origin_size(label.origin, label.size)
                         .inflate(8.0, 8.0)
                         .contains(local)
@@ -389,9 +395,19 @@ impl Editor {
         self.edit_shape(id, false, false);
     }
 
+    fn drag_shapes(&self) -> DragShapes {
+        let selected = super::id_membership(&self.selection);
+        self.current_page()
+            .shapes
+            .iter()
+            .enumerate()
+            .filter(|(_, shape)| selected(shape.id))
+            .map(|(i, shape)| (i, Arc::clone(shape)))
+            .collect()
+    }
+
     fn select_down(&mut self, page: Point, screen: Point, mods: Modifiers, clicks: u8) {
         if let Some(handle) = self.handle_at(page) {
-            let initial: Vec<Shape> = self.selected_shapes().into_iter().cloned().collect();
             let Some(frame) = self.selection_frame() else {
                 return;
             };
@@ -400,7 +416,7 @@ impl Editor {
                     self.mark();
                     self.interaction = Interaction::Resizing {
                         handle: (hx, hy),
-                        initial,
+                        initial: self.drag_shapes(),
                         frame,
                     };
                 }
@@ -411,7 +427,7 @@ impl Editor {
                         frame,
                         start_angle,
                         delta: 0.0,
-                        initial,
+                        initial: self.drag_shapes(),
                     };
                 }
                 Handle::ArrowStart
@@ -511,9 +527,9 @@ impl Editor {
             Interaction::PointingCanvas { start, .. } => {
                 if start.distance(screen) > DRAG_THRESHOLD {
                     let initial = if mods.shift {
-                        self.selection.clone()
+                        Arc::from(self.selection.as_slice())
                     } else {
-                        Vec::new()
+                        Arc::default()
                     };
                     self.interaction = Interaction::Brushing {
                         start: self.page_point(start),
@@ -525,13 +541,15 @@ impl Editor {
             Interaction::Brushing { start, initial } => {
                 let rect = Rect::from_points(start, page);
                 self.brush = Some(rect);
-                let mut selection = initial;
-                for shape in &self.current_page().shapes {
-                    if !selection.contains(&shape.id) && shape.intersects_page_rect(rect) {
-                        selection.push(shape.id);
+                self.selection.clear();
+                self.selection.extend_from_slice(&initial);
+                let mut seen: HashSet<_> = initial.iter().copied().collect();
+                for shape in &self.document.pages[self.page].shapes {
+                    if !seen.contains(&shape.id) && shape.intersects_page_rect(rect) {
+                        seen.insert(shape.id);
+                        self.selection.push(shape.id);
                     }
                 }
-                self.selection = selection;
             }
             Interaction::PointingShape { start, .. } => {
                 if start.distance(screen) > DRAG_THRESHOLD {
@@ -542,7 +560,7 @@ impl Editor {
                             self.selected_shapes().into_iter().cloned().collect();
                         self.insert_copies(shapes, Vec2::ZERO);
                     }
-                    let initial = self.selected_shapes().into_iter().cloned().collect();
+                    let initial = self.drag_shapes();
                     self.interaction = Interaction::Translating {
                         start: self.page_point(start),
                         initial,
@@ -560,8 +578,8 @@ impl Editor {
                         delta.x = 0.0;
                     }
                 }
-                for original in &initial {
-                    self.update(original.id, |shape| {
+                for (index, original) in initial.iter() {
+                    self.update_with_hint(original.id, Some(*index), |shape| {
                         shape.x = original.x + delta.x;
                         shape.y = original.y + delta.y;
                     });
@@ -648,10 +666,13 @@ impl Editor {
                     let step = std::f64::consts::PI / 12.0;
                     delta = ((frame.rotation + delta) / step).round() * step - frame.rotation;
                 }
-                for original in &initial {
-                    let mut shape = original.clone();
-                    shape.rotate_around(center, delta);
-                    self.update(original.id, |target| *target = shape);
+                for (index, original) in initial.iter() {
+                    self.update_with_hint(original.id, Some(*index), |shape| {
+                        shape.x = original.x;
+                        shape.y = original.y;
+                        shape.rotation = original.rotation;
+                        shape.rotate_around(center, delta);
+                    });
                 }
                 self.interaction = Interaction::Rotating {
                     frame,
@@ -661,10 +682,9 @@ impl Editor {
                 };
             }
             Interaction::DraggingPoint { handle, id } => {
-                let Some(transform) = self.shape(id).map(|s| s.transform()) else {
+                let Some(local) = self.shape(id).map(|s| s.to_local(page)) else {
                     return;
                 };
-                let local = transform.inverse() * page;
                 self.update(id, |shape| match (&mut shape.kind, handle) {
                     (ShapeKind::Arrow { start, end, .. }, Handle::ArrowStart) => {
                         *start = if mods.shift {

@@ -3,18 +3,20 @@
 
 //! Painting the canvas: the background, the shapes and the overlays of the tools.
 
+use std::sync::{Arc, Weak};
+
 use imaging::record::Scene;
-use imaging::render::ImageRenderer as _;
+use imaging::render::{ImageRenderer as _, RenderSource};
 use imaging::{PaintSink, Painter};
 use kurbo::{Affine, BezPath, Cap, Circle, Join, Line, Point, Rect, Shape as _, Size, Stroke};
 use peniko::Color;
 
 use super::input::{Interaction, LASER_LIFETIME};
 use super::select::HandleSet;
-use super::{Editor, Tool};
+use super::{Editor, Tool, id_membership};
 use crate::camera::Camera;
-use crate::render::{PaintOptions, paint_shape};
-use crate::shape::{ShapeKind, bounds_of};
+use crate::render::{InkPaths, PaintOptions, paint_shape, paint_shape_with_ink};
+use crate::shape::{Shape, ShapeKind};
 use crate::style::with_opacity;
 use crate::text::draw_layout;
 
@@ -22,6 +24,33 @@ use crate::text::draw_layout;
 const ERASING_OPACITY: f64 = 0.32;
 /// The side of a corner handle in screen pixels.
 const HANDLE_SIZE: f64 = 8.0;
+
+/// A weak reference identifies the exact version of the stroke across edits and undo.
+/// It also prevents reuse of its allocation address until this entry is discarded.
+pub(super) struct CachedInk {
+    source: Weak<Shape>,
+    bounds: Rect,
+    paths: InkPaths,
+}
+
+impl CachedInk {
+    fn new(shape: &Arc<Shape>) -> Self {
+        Self {
+            source: Arc::downgrade(shape),
+            bounds: shape.page_bounds(),
+            paths: InkPaths::default(),
+        }
+    }
+
+    fn at<'a>(entries: &'a mut Vec<Self>, index: usize, shape: &Arc<Shape>) -> &'a mut Self {
+        if entries.len() == index {
+            entries.push(Self::new(shape));
+        } else if entries[index].source.as_ptr() != Arc::as_ptr(shape) {
+            entries[index] = Self::new(shape);
+        }
+        &mut entries[index]
+    }
+}
 
 impl Editor {
     /// Paint the canvas into `painter`, at the size of [`Editor::viewport`].
@@ -34,26 +63,7 @@ impl Editor {
             self.paint_grid(painter, &camera);
         }
 
-        let visible = camera.visible(self.viewport);
-        let editing_id = self.editing.as_ref().map(|edit| edit.shape);
-        let shapes = self.document.pages[self.page].shapes.clone();
-        for shape in &shapes {
-            let reach = shape.stroke_width() + 32.0;
-            if !visible.overlaps(shape.page_bounds().inflate(reach, reach)) {
-                continue;
-            }
-            let options = PaintOptions {
-                view,
-                opacity: if self.erasing.contains(&shape.id) {
-                    ERASING_OPACITY
-                } else {
-                    1.0
-                },
-                skip_text: editing_id == Some(shape.id),
-            };
-            paint_shape(painter, shape, &self.theme, &mut self.text, &options);
-        }
-
+        self.paint_shapes(painter, view, camera.visible(self.viewport));
         self.paint_text_edit(painter, view);
 
         let selection_color = self.theme.selection;
@@ -164,6 +174,46 @@ impl Editor {
         }
     }
 
+    fn paint_shapes<S: PaintSink + ?Sized>(
+        &mut self,
+        painter: &mut Painter<'_, S>,
+        view: Affine,
+        visible: Rect,
+    ) {
+        let erasing = id_membership(&self.erasing);
+        let editing_id = self.editing.as_ref().map(|edit| edit.shape);
+        let mut ink_index = 0;
+        for shape in &self.document.pages[self.page].shapes {
+            let mut transient = InkPaths::default();
+            let (bounds, paths) = match shape.kind {
+                ShapeKind::Draw { complete: true, .. }
+                | ShapeKind::Highlight { complete: true, .. } => {
+                    let entry = CachedInk::at(&mut self.ink_cache, ink_index, shape);
+                    ink_index += 1;
+                    (entry.bounds, &mut entry.paths)
+                }
+                _ => (shape.page_bounds(), &mut transient),
+            };
+            let reach = shape.stroke_width() + 32.0;
+            if !visible.overlaps(bounds.inflate(reach, reach)) {
+                // Keep only the inexpensive bounds when this stroke leaves the viewport.
+                *paths = InkPaths::default();
+                continue;
+            }
+            let options = PaintOptions {
+                view,
+                opacity: if erasing(shape.id) {
+                    ERASING_OPACITY
+                } else {
+                    1.0
+                },
+                skip_text: editing_id == Some(shape.id),
+            };
+            paint_shape_with_ink(painter, shape, &self.theme, &mut self.text, &options, paths);
+        }
+        self.ink_cache.truncate(ink_index);
+    }
+
     fn paint_grid<S: PaintSink + ?Sized>(&self, painter: &mut Painter<'_, S>, camera: &Camera) {
         // Dots on multiples of 8 page units; skip levels until the dots are at least
         // 14 screen pixels apart.
@@ -247,13 +297,10 @@ impl Editor {
     /// Render the canvas, as [`Editor::paint`] draws it, to an image.
     pub fn render_image(&mut self, scale: f64) -> image::RgbaImage {
         let mut scene = Scene::new();
-        {
-            let mut inner = Scene::new();
-            self.paint(&mut Painter::new(&mut inner));
-            imaging::record::replay_transformed(&inner, &mut scene, Affine::scale(scale));
-        }
-        rasterize(
-            &mut scene,
+        self.paint(&mut Painter::new(&mut scene));
+        rasterize_scaled(
+            &scene,
+            scale,
             (self.viewport.width * scale).ceil() as u32,
             (self.viewport.height * scale).ceil() as u32,
         )
@@ -262,30 +309,23 @@ impl Editor {
     /// Render the selected shapes, or the whole page when nothing is selected, to an
     /// image with a margin and without the overlays of the tools.
     pub fn export_image(&mut self, scale: f64) -> Option<image::RgbaImage> {
-        let shapes: Vec<_> = if self.selection.is_empty() {
-            self.current_page().shapes.clone()
-        } else {
-            self.current_page()
-                .shapes
-                .iter()
-                .filter(|s| self.selection.contains(&s.id))
-                .cloned()
-                .collect()
-        };
-        if shapes.is_empty() {
-            return None;
-        }
+        let is_selected = id_membership(&self.selection);
+        let shapes = self.document.pages[self.page]
+            .shapes
+            .iter()
+            .filter(|s| self.selection.is_empty() || is_selected(s.id));
         let margin = 32.0;
-        let bounds = bounds_of(shapes.iter().flat_map(|s| {
-            let reach = s.stroke_width();
-            let b = s.page_bounds().inflate(reach, reach);
-            [b.origin(), Point::new(b.x1, b.y1)]
-        }))
-        .inflate(margin, margin);
+        let bounds = shapes
+            .clone()
+            .map(|s| {
+                let reach = s.stroke_width();
+                s.page_bounds().inflate(reach, reach)
+            })
+            .reduce(|bounds, next| bounds.union(next))?
+            .inflate(margin, margin);
         let view = Affine::scale(scale) * Affine::translate(-bounds.origin().to_vec2());
-        let mut scene = Scene::new();
-        {
-            let mut painter = Painter::new(&mut scene);
+        let mut paint = |sink: &mut dyn PaintSink| {
+            let mut painter = Painter::new(sink);
             painter.fill_rect(
                 Rect::new(0.0, 0.0, bounds.width() * scale, bounds.height() * scale),
                 self.theme.background,
@@ -295,12 +335,12 @@ impl Editor {
                 opacity: 1.0,
                 skip_text: false,
             };
-            for shape in &shapes {
+            for shape in shapes.clone() {
                 paint_shape(&mut painter, shape, &self.theme, &mut self.text, &options);
             }
-        }
-        Some(rasterize(
-            &mut scene,
+        };
+        Some(rasterize_source(
+            &mut paint,
             (bounds.width() * scale).ceil() as u32,
             (bounds.height() * scale).ceil() as u32,
         ))
@@ -309,11 +349,64 @@ impl Editor {
 
 /// Rasterize a recorded scene on the CPU.
 pub fn rasterize(scene: &mut Scene, width: u32, height: u32) -> image::RgbaImage {
+    rasterize_source(scene, width, height)
+}
+
+/// Scale a recorded scene directly into a CPU-rendered image.
+pub fn rasterize_scaled(scene: &Scene, scale: f64, width: u32, height: u32) -> image::RgbaImage {
+    let mut paint = |sink: &mut dyn PaintSink| {
+        imaging::record::replay_transformed(scene, sink, Affine::scale(scale));
+    };
+    rasterize_source(&mut paint, width, height)
+}
+
+fn rasterize_source(source: &mut dyn RenderSource, width: u32, height: u32) -> image::RgbaImage {
     let (width, height) = (width.clamp(1, 16384), height.clamp(1, 16384));
-    let mut renderer = imaging_vello_cpu::VelloCpuRenderer::new(1, 1);
+    let mut renderer = imaging_vello_cpu::VelloCpuRenderer::new(width as u16, height as u16);
     let rendered = renderer
-        .render_source(scene, width, height)
+        .render_source(source, width, height)
         .expect("the CPU renderer accepts every recorded scene");
     image::RgbaImage::from_vec(rendered.width, rendered.height, rendered.data)
         .expect("the renderer returns a buffer of the requested size")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::freehand::InkPoint;
+
+    fn record(editor: &mut Editor) -> Scene {
+        let mut scene = Scene::new();
+        editor.paint(&mut Painter::new(&mut scene));
+        scene
+    }
+
+    #[test]
+    fn ink_cache_follows_shape_edits_culling_and_undo() {
+        let mut editor = Editor::new();
+        let stroke = editor.make_shape(
+            Point::new(40.0, 40.0),
+            ShapeKind::Draw {
+                points: vec![InkPoint::new(0.0, 0.0), InkPoint::new(50.0, 10.0)],
+                complete: true,
+                closed: false,
+            },
+        );
+        let id = editor.add_shape(stroke);
+        let original = record(&mut editor);
+        assert_eq!(record(&mut editor), original);
+        editor.mark();
+        let shape = editor.document.pages[0].get_mut(id).unwrap();
+        if let ShapeKind::Draw { points, .. } = &mut shape.kind {
+            points.push(InkPoint::new(90.0, 0.0));
+        }
+        let edited = record(&mut editor);
+        assert_ne!(edited, original);
+        editor.camera_mut().origin.x = 3000.0;
+        assert_eq!(record(&mut editor).commands().len(), 1);
+        editor.camera_mut().origin.x = 0.0;
+        assert_eq!(record(&mut editor), edited);
+        editor.undo();
+        assert_eq!(record(&mut editor), original);
+    }
 }

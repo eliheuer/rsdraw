@@ -271,6 +271,15 @@ impl Shape {
         Affine::translate((self.x, self.y)) * Affine::rotate(self.rotation)
     }
 
+    /// Map a page point into the local space used for pointer hit tests.
+    pub(crate) fn to_local(&self, page: Point) -> Point {
+        if self.rotation == 0.0 {
+            page - Vec2::new(self.x, self.y)
+        } else {
+            self.transform().inverse() * page
+        }
+    }
+
     /// The bounding rectangle in local space.
     pub fn local_bounds(&self) -> Rect {
         match &self.kind {
@@ -305,7 +314,11 @@ impl Shape {
 
     /// The axis-aligned bounds in page space.
     pub fn page_bounds(&self) -> Rect {
-        bounds_of(self.page_corners().into_iter())
+        if self.rotation == 0.0 {
+            self.local_bounds() + Vec2::new(self.x, self.y)
+        } else {
+            bounds_of(self.page_corners().into_iter())
+        }
     }
 
     /// The center of the local bounds in page space.
