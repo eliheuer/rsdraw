@@ -59,6 +59,12 @@ async function start() {
   }
 
   function sync(paint = true) {
+    const theme = app.isDark() ? 'dark' : 'light';
+    if (document.documentElement.dataset.theme !== theme) {
+      document.documentElement.dataset.theme = theme;
+      document.querySelector('meta[name="theme-color"]').content =
+        getComputedStyle(document.documentElement).getPropertyValue('--panel').trim();
+    }
     const nextEditing = app.isEditing();
     if (editing !== nextEditing) {
       editing = nextEditing;

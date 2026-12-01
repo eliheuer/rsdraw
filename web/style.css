@@ -1,22 +1,27 @@
 * { box-sizing: border-box; }
 :root {
   font: 15px/1.3 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  background: #fafafa; color: #222;
+  color-scheme: dark;
+  --canvas: #101011; --panel: #2a2c30; --rule: #3c3f45; --text: #f2f2f2; --muted: #b0b4bb;
+  background: var(--canvas); color: var(--text);
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --canvas: #f9fafb; --panel: #fff; --rule: #ddd; --text: #222; --muted: #646464;
 }
 body { margin: 0; display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden; }
 header {
   flex: none; display: flex; align-items: center; gap: .65rem;
   min-height: 2.65rem; padding: .35rem max(1rem, env(safe-area-inset-right)) .35rem max(1rem, env(safe-area-inset-left));
-  border-bottom: 1px solid #ddd; background: #fff;
+  border-bottom: 1px solid var(--rule); background: var(--panel);
 }
 header a { color: inherit; text-underline-offset: .18em; white-space: nowrap; }
 header .site { text-decoration: none; }
 header a:hover { text-decoration: underline; }
-.slash, #file-name, #renderer { color: #646464; }
+.slash, #file-name, #renderer { color: var(--muted); }
 #file-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #renderer { margin-left: auto; font-size: .85rem; white-space: nowrap; }
 #board { flex: 1; position: relative; overflow: hidden; min-height: 0; touch-action: none; outline: 0; }
-#board:focus-visible { outline: 2px solid #215bb2; outline-offset: -2px; }
 #board canvas { display: block; width: 100%; height: 100%; pointer-events: none; }
 #text-entry, .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; }
 .sr-only { clip-path: inset(50%); }

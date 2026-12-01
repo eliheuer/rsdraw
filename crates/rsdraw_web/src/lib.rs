@@ -109,11 +109,18 @@ impl WebApp {
     #[wasm_bindgen(constructor)]
     pub fn new() -> Self {
         console_error_panic_hook::set_once();
+        let mut app = App::new(false);
+        app.editor.theme = rsdraw_core::style::Theme::dark();
         Self {
-            app: App::new(false),
+            app,
             cpu: None,
             cpu_shadows: shadows::ShadowCache::default(),
         }
+    }
+
+    #[wasm_bindgen(js_name = isDark)]
+    pub fn is_dark(&self) -> bool {
+        self.app.editor.theme.dark
     }
 
     pub fn resize(&mut self, width: f64, height: f64) {
