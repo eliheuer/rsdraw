@@ -221,13 +221,9 @@ pub(crate) struct App {
     canvas_drag: bool,
     /// The geometric shape of the toolbar button.
     last_geo: GeoKind,
-    clipboard: Option<copypasta::ClipboardContext>,
-    /// Clipboard text for a session without a system clipboard.
-    local_clipboard: String,
+    pub(crate) platform: crate::platform::Platform,
     /// A message for the user, shown at the top of the canvas.
     pub(crate) notice: Option<String>,
-    /// True when no window exists; file dialogs and the system clipboard are not used.
-    pub(crate) headless: bool,
 }
 
 impl App {
@@ -241,10 +237,8 @@ impl App {
             pressed: None,
             canvas_drag: false,
             last_geo: GeoKind::Rectangle,
-            clipboard: None,
-            local_clipboard: String::new(),
+            platform: crate::platform::Platform::new(headless),
             notice: None,
-            headless,
         }
     }
 
@@ -265,35 +259,6 @@ impl App {
     pub(crate) fn resize(&mut self, size: Size) {
         self.size = size;
         self.editor.viewport = size;
-    }
-
-    pub(crate) fn open_path(&mut self, path: PathBuf) {
-        let result = std::fs::read_to_string(&path)
-            .map_err(|error| error.to_string())
-            .and_then(|json| Document::from_json(&json));
-        match result {
-            Ok(document) => {
-                self.editor.load(document);
-                self.path = Some(path);
-                self.notice = None;
-            }
-            Err(error) => {
-                self.notice = Some(format!("Could not open {}: {error}", path.display()));
-            }
-        }
-    }
-
-    fn save_to(&mut self, path: PathBuf) {
-        match std::fs::write(&path, self.editor.document.to_json()) {
-            Ok(()) => {
-                self.editor.unsaved = false;
-                self.path = Some(path);
-                self.notice = None;
-            }
-            Err(error) => {
-                self.notice = Some(format!("Could not save {}: {error}", path.display()));
-            }
-        }
     }
 
     // --- Layout ---
@@ -1086,36 +1051,6 @@ impl App {
 
     // --- Commands ---
 
-    fn clipboard_write(&mut self, text: String) {
-        use copypasta::ClipboardProvider as _;
-        if !self.headless {
-            if self.clipboard.is_none() {
-                self.clipboard = copypasta::ClipboardContext::new().ok();
-            }
-            if let Some(clipboard) = &mut self.clipboard
-                && clipboard.set_contents(text.clone()).is_ok()
-            {
-                return;
-            }
-        }
-        self.local_clipboard = text;
-    }
-
-    fn clipboard_read(&mut self) -> String {
-        use copypasta::ClipboardProvider as _;
-        if !self.headless {
-            if self.clipboard.is_none() {
-                self.clipboard = copypasta::ClipboardContext::new().ok();
-            }
-            if let Some(clipboard) = &mut self.clipboard
-                && let Ok(text) = clipboard.get_contents()
-            {
-                return text;
-            }
-        }
-        self.local_clipboard.clone()
-    }
-
     fn set_opacity_from_pointer(&mut self, rect: Rect) {
         let (x0, x1) = (rect.x0 + 12.0, rect.x1 - 12.0);
         let t = ((self.pointer.x - x0) / (x1 - x0)).clamp(0.0, 1.0);
@@ -1125,6 +1060,13 @@ impl App {
         if !current.is_some_and(|shared| shared.is(value)) {
             self.editor.apply_style(StyleChange::Opacity(value));
         }
+    }
+
+    pub(crate) fn new_document(&mut self) {
+        self.pointer_cancel();
+        self.editor.load(Document::default());
+        self.path = None;
+        self.notice = None;
     }
 
     /// Run a command.
@@ -1153,17 +1095,16 @@ impl App {
             Action::Duplicate => self.editor.duplicate_selection(),
             Action::Cut => {
                 if let Some(text) = self.editor.cut() {
-                    self.clipboard_write(text);
+                    self.platform.write_clipboard(text);
                 }
             }
             Action::Copy => {
                 if let Some(text) = self.editor.copy() {
-                    self.clipboard_write(text);
+                    self.platform.write_clipboard(text);
                 }
             }
             Action::Paste => {
-                let text = self.clipboard_read();
-                self.editor.paste(&text);
+                self.paste_clipboard();
             }
             Action::SelectAll => self.editor.select_all(),
             Action::Reorder { forward, to_end } => self.editor.reorder(forward, to_end),
@@ -1186,58 +1127,11 @@ impl App {
             Action::AddPage => self.editor.add_page(),
             Action::DeletePage => self.editor.delete_page(),
             Action::OpacitySlider => {}
-            Action::New => {
-                self.editor.load(Document::default());
-                self.path = None;
-            }
-            Action::Open => {
-                if self.headless {
-                    return;
-                }
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("rsdraw drawing", &["rsdraw", "json"])
-                    .pick_file()
-                {
-                    self.open_path(path);
-                }
-            }
-            Action::Save | Action::SaveAs => {
+            Action::New => self.request_new(),
+            Action::Open => self.file_action(action),
+            Action::Save | Action::SaveAs | Action::ExportPng => {
                 self.editor.end_editing();
-                let known = if action == Action::Save {
-                    self.path.clone()
-                } else {
-                    None
-                };
-                let path = known.or_else(|| {
-                    if self.headless {
-                        return None;
-                    }
-                    rfd::FileDialog::new()
-                        .add_filter("rsdraw drawing", &["rsdraw"])
-                        .set_file_name("Untitled.rsdraw")
-                        .save_file()
-                });
-                if let Some(path) = path {
-                    self.save_to(path);
-                }
-            }
-            Action::ExportPng => {
-                self.editor.end_editing();
-                let Some(image) = self.editor.export_image(2.0) else {
-                    self.notice = Some("There is nothing to export.".into());
-                    return;
-                };
-                if self.headless {
-                    return;
-                }
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("PNG image", &["png"])
-                    .set_file_name("drawing.png")
-                    .save_file()
-                    && let Err(error) = image.save(&path)
-                {
-                    self.notice = Some(format!("Could not export {}: {error}", path.display()));
-                }
+                self.file_action(action);
             }
         }
     }
@@ -1324,6 +1218,12 @@ impl App {
         }
     }
 
+    pub(crate) fn pointer_cancel(&mut self) {
+        self.canvas_drag = false;
+        self.pressed = None;
+        self.editor.cancel_interaction();
+    }
+
     pub(crate) fn pointer_left(&mut self) {
         self.pointer = Point::new(-1.0, -1.0);
         self.editor.hover = None;
@@ -1383,7 +1283,7 @@ impl App {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
 
