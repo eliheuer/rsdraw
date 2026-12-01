@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/rsdraw_core", "crates/rsdraw"]
+members = ["crates/rsdraw_core", "crates/rsdraw", "crates/rsdraw_web"]
 
 [workspace.package]
 version = "0.1.0"

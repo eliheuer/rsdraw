@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="An infinite canvas for drawing, notes and diagrams, written in Rust.">
+  <meta name="theme-color" content="#fafafa">
+  <title>rsdraw · elih.net</title>
+  <link rel="stylesheet" href="./ASSET_DIR/style.css">
+</head>
+<body>
+  <header>
+    <a href="/" class="site">elih.net</a>
+    <span class="slash" aria-hidden="true">/</span>
+    <strong>rsdraw</strong>
+    <span id="file-name"></span>
+    <span id="renderer" title="Active canvas renderer"></span>
+    <a href="https://github.com/eliheuer/rsdraw">Source code</a>
+  </header>
+  <main id="board" tabindex="0" aria-label="rsdraw whiteboard" aria-describedby="shortcuts">
+    <p id="shortcuts" class="sr-only">Press D to draw, R for a rectangle, T for text, V to select or E to erase. Hold Space and drag to pan. Use Control or Command with O to open a drawing or S to save it.</p>
+    <textarea id="text-entry" aria-label="Drawing text" autocapitalize="off" autocomplete="off" spellcheck="false"></textarea>
+    <div id="loader" role="status">Opening rsdraw…</div>
+    <noscript>Enable JavaScript to open this drawing canvas.</noscript>
+  </main>
+  <input id="open-file" type="file" accept=".rsdraw,.json,application/json" hidden>
+  <div id="notice" role="status" hidden></div>
+  <script type="module" src="./ASSET_DIR/app.js"></script>
+</body>
+</html>

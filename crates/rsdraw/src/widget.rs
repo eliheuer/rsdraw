@@ -196,7 +196,7 @@ impl Widget for CanvasWidget {
                     .pointer_up(at, button(*released), modifiers(state.modifiers));
             }
             PointerEvent::Cancel(_) => {
-                self.app.editor.cancel_interaction();
+                self.app.pointer_cancel();
             }
             PointerEvent::Leave(_) => self.app.pointer_left(),
             PointerEvent::Scroll(PointerScrollEvent { delta, state, .. }) => {
