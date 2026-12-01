@@ -3,20 +3,12 @@
 
 //! A Vello Hybrid presenter for WebGPU and WebGL2 canvas surfaces.
 
-use std::sync::Arc;
-
 use imaging_vello_hybrid::{VelloHybridRenderer, VelloHybridSceneSink};
-use rsdraw_core::editor::rasterize;
-use rsdraw_core::imaging::record::{Glyph, Scene, replay};
-use rsdraw_core::imaging::{
-    BlurredRoundedRect, ClipRef, Composite, FillRef, GlyphRunRef, GroupRef, PaintSink, StrokeRef,
-};
-use rsdraw_core::kurbo::{Affine, Point, Rect, Size};
-use rsdraw_core::peniko::{Blob, ImageAlphaType, ImageBrush, ImageData, ImageFormat};
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
 use crate::WebApp;
+use crate::shadows::ShadowCache;
 
 #[wasm_bindgen(
     inline_js = "export function notifyLoss(generation) { queueMicrotask(() => window.dispatchEvent(new CustomEvent('rsdraw-device-lost', {detail: generation}))); }"
@@ -34,7 +26,7 @@ pub struct GpuPresenter {
     device: wgpu::Device,
     hybrid: VelloHybridRenderer,
     native: vello_hybrid::Scene,
-    shadows: Vec<(BlurredRoundedRect, ImageBrush)>,
+    shadows: ShadowCache,
 }
 
 #[wasm_bindgen]
@@ -96,7 +88,7 @@ impl GpuPresenter {
             device,
             hybrid,
             native: vello_hybrid::Scene::new(1, 1),
-            shadows: Vec::new(),
+            shadows: ShadowCache::default(),
         })
     }
 
@@ -133,102 +125,12 @@ impl GpuPresenter {
         let frame = self.surface.get_current_texture()?;
         let scene = app.scene(dpr);
         let mut sink = VelloHybridSceneSink::with_renderer(&mut self.native, &mut self.hybrid);
-        replay(
-            &scene,
-            &mut ShadowSink {
-                sink: &mut sink,
-                shadows: &mut self.shadows,
-            },
-        );
+        self.shadows.replay_hybrid(&scene, &mut sink);
         sink.finish()?;
         let view = frame.texture.create_view(&Default::default());
         self.hybrid
             .render_to_texture_view(&self.native, &view, width, height)?;
         frame.present();
         Ok(())
-    }
-}
-
-/// Vello Hybrid 0.0.7 handles the editor's drawing primitives except blurred
-/// rounded rectangles. Only their small shadow images need CPU rasterization.
-struct ShadowSink<'a, 'scene> {
-    sink: &'a mut VelloHybridSceneSink<'scene>,
-    shadows: &'a mut Vec<(BlurredRoundedRect, ImageBrush)>,
-}
-
-impl PaintSink for ShadowSink<'_, '_> {
-    fn push_clip(&mut self, clip: ClipRef<'_>) {
-        self.sink.push_clip(clip);
-    }
-    fn pop_clip(&mut self) {
-        self.sink.pop_clip();
-    }
-    fn push_group(&mut self, group: GroupRef<'_>) {
-        self.sink.push_group(group);
-    }
-    fn pop_group(&mut self) {
-        self.sink.pop_group();
-    }
-    fn fill(&mut self, draw: FillRef<'_>) {
-        self.sink.fill(draw);
-    }
-    fn stroke(&mut self, draw: StrokeRef<'_>) {
-        self.sink.stroke(draw);
-    }
-    fn glyph_run(&mut self, draw: GlyphRunRef<'_>, glyphs: &mut dyn Iterator<Item = Glyph>) {
-        self.sink.glyph_run(draw, glyphs);
-    }
-    fn blurred_rounded_rect(&mut self, draw: BlurredRoundedRect) {
-        let pad = (4.0 * draw.std_dev).ceil();
-        let origin = draw.rect.origin();
-        let size = draw.rect.size() + Size::new(pad * 2.0, pad * 2.0);
-        // A long pages menu can exceed the hybrid image atlas. Limit the shadow
-        // texture alone and leave all menu text and geometry at full resolution.
-        let scale = (1024.0 / size.width.max(size.height)).min(1.0);
-        let position = draw.transform
-            * Affine::translate((origin.x - pad, origin.y - pad))
-            * Affine::scale(1.0 / scale);
-        // Ignore placement when caching. All notes can reuse the same shadow as the
-        // user pans, zooms, rotates, or changes the eraser opacity.
-        let local = BlurredRoundedRect {
-            transform: Affine::scale(scale),
-            rect: Rect::from_origin_size(Point::new(pad, pad), draw.rect.size()),
-            composite: Composite::default(),
-            ..draw
-        };
-        let i = self
-            .shadows
-            .iter()
-            .position(|(key, _)| *key == local)
-            .unwrap_or_else(|| {
-                let mut shadow = Scene::new();
-                shadow.blurred_rounded_rect(local);
-                let pixels = rasterize(
-                    &mut shadow,
-                    (size.width * scale).ceil() as u32,
-                    (size.height * scale).ceil() as u32,
-                );
-                let (width, height) = pixels.dimensions();
-                let image = ImageBrush::new(ImageData {
-                    data: Blob::new(Arc::new(pixels.into_raw())),
-                    format: ImageFormat::Rgba8,
-                    alpha_type: ImageAlphaType::Alpha,
-                    width,
-                    height,
-                });
-                // The toolbar and typical page use only a few distinct shadow sizes.
-                if self.shadows.len() == 32 {
-                    self.shadows.remove(0);
-                }
-                self.shadows.push((local, image));
-                self.shadows.len() - 1
-            });
-        let brush = &self.shadows[i].1;
-        let size = Size::new(f64::from(brush.image.width), f64::from(brush.image.height));
-        self.sink.fill(
-            FillRef::new(size.to_rect(), brush.as_ref())
-                .transform(position)
-                .composite(draw.composite),
-        );
     }
 }

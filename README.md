@@ -87,6 +87,10 @@ For browser tests, run `npm ci --prefix web`, install Chromium with Playwright, 
 `npm --prefix web run test:editor` and `npm --prefix web run test:renderers` with the
 local server running. The renderer test needs a browser with working WebGPU and WebGL2.
 
+Use `node web/bench-shadows.cjs <baseline-url> <candidate-url>` to compare CPU panning
+on a five-shape board and a page of 24 overlapping sticky notes. It reports median and
+95th-percentile paint time at 1× and 2× pixel density.
+
 ## Structure
 
 The workspace has three crates.

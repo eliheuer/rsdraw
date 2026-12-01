@@ -11,6 +11,7 @@ mod app;
 mod icons;
 mod platform;
 mod renderer;
+mod shadows;
 
 use std::io::Cursor as IoCursor;
 use std::path::PathBuf;
@@ -20,9 +21,9 @@ use imaging_vello_cpu::VelloCpuRenderer;
 use rsdraw_core::document::Document;
 use rsdraw_core::editor::{Cursor, Key, Modifiers, PointerButton};
 use rsdraw_core::image::ImageFormat;
-use rsdraw_core::imaging::Painter;
 use rsdraw_core::imaging::record::Scene;
 use rsdraw_core::imaging::render::ImageRenderer as _;
+use rsdraw_core::imaging::{PaintSink, Painter};
 use rsdraw_core::kurbo::{Affine, Point, Size, Vec2};
 use wasm_bindgen::{Clamped, JsCast as _, prelude::*};
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData};
@@ -76,6 +77,7 @@ fn key(name: &str, mods: Modifiers) -> Option<Key> {
 pub struct WebApp {
     app: App,
     cpu: Option<VelloCpuRenderer>,
+    cpu_shadows: shadows::ShadowCache,
 }
 
 impl WebApp {
@@ -105,6 +107,7 @@ impl WebApp {
         Self {
             app: App::new(false),
             cpu: None,
+            cpu_shadows: shadows::ShadowCache::default(),
         }
     }
 
@@ -115,21 +118,28 @@ impl WebApp {
     #[wasm_bindgen(js_name = paintCpu)]
     pub fn paint_cpu(&mut self, canvas: &HtmlCanvasElement, dpr: f64) -> Result<(), JsValue> {
         let (width, height) = (canvas.width(), canvas.height());
-        if width == 0 || height == 0 || width > 16384 || height > 16384 {
+        if width == 0
+            || height == 0
+            || width > 16384
+            || height > 16384
+            || !dpr.is_finite()
+            || dpr <= 0.0
+        {
             return Err(JsValue::from_str(
-                "Canvas dimensions must be between 1 and 16384 pixels.",
+                "Expected canvas dimensions between 1 and 16384 pixels and a positive, finite pixel ratio.",
             ));
         }
         let context = canvas
             .get_context("2d")?
             .ok_or("Canvas2D is unavailable")?
             .dyn_into::<CanvasRenderingContext2d>()?;
-        let mut scene = self.scene(dpr);
+        let scene = self.scene(dpr);
         let renderer = self
             .cpu
             .get_or_insert_with(|| VelloCpuRenderer::new(width as u16, height as u16));
+        let mut paint = |sink: &mut dyn PaintSink| self.cpu_shadows.replay_cpu(&scene, sink);
         let image = renderer
-            .render_source(&mut scene, width, height)
+            .render_source(&mut paint, width, height)
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
         let pixels =
             ImageData::new_with_u8_clamped_array_and_sh(Clamped(&image.data), width, height)?;
