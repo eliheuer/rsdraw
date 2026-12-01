@@ -273,7 +273,7 @@ impl Editor {
             tool_locked: false,
             style: Style::default(),
             arrow_heads: (ArrowHead::None, ArrowHead::Arrow),
-            theme: Theme::light(),
+            theme: Theme::dark(),
             show_grid: false,
             history: History::default(),
             text: TextEngine::new(),

@@ -2,6 +2,8 @@
 
 **[Try it in the browser](https://elih.net/rsdraw/)**
 
+![Preview of the rsdraw whiteboard](docs/rsdraw-001.png)
+
 rsdraw is an infinite canvas whiteboard written in Rust.
 It uses the [Linebender](https://linebender.org) stack: Xilem and Masonry for the window, Vello for rendering, Kurbo and Peniko for geometry and paint, and Parley for text.
 

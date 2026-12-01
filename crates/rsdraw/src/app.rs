@@ -175,8 +175,8 @@ impl Chrome {
                 text: Color::from_rgb8(0xf2, 0xf2, 0xf2),
                 muted: Color::from_rgb8(0x8d, 0x92, 0x9a),
                 hover: Color::from_rgba8(255, 255, 255, 20),
-                accent: Color::from_rgb8(0x42, 0x85, 0xf4),
-                on_accent: Color::WHITE,
+                accent: Color::from_rgb8(0xff, 0x78, 0x50),
+                on_accent: Color::from_rgb8(0x24, 0x12, 0x0d),
                 rule: Color::from_rgb8(0x3c, 0x3f, 0x45),
                 selected: Color::from_rgb8(0x3d, 0x40, 0x47),
                 muted_panel: Color::from_rgb8(0x1f, 0x21, 0x25),
@@ -188,7 +188,7 @@ impl Chrome {
                 text: Color::from_rgb8(0x1d, 0x1d, 0x1d),
                 muted: Color::from_rgb8(0x8a, 0x8f, 0x97),
                 hover: Color::from_rgba8(0, 0, 0, 13),
-                accent: Color::from_rgb8(0x2f, 0x80, 0xed),
+                accent: Color::from_rgb8(0xc4, 0x46, 0x22),
                 on_accent: Color::WHITE,
                 rule: Color::from_rgb8(0xe8, 0xea, 0xed),
                 selected: Color::from_rgb8(0xee, 0xef, 0xf1),
@@ -1440,8 +1440,9 @@ mod tests {
         click(&mut app, menu);
         assert_eq!(app.menu, Some(Menu::Main));
         let dark = center_of(&app, Action::ToggleDark);
-        click(&mut app, dark);
         assert!(app.editor.theme.dark);
+        click(&mut app, dark);
+        assert!(!app.editor.theme.dark);
         assert_eq!(app.menu, None);
         click(&mut app, menu);
         click(&mut app, (700.0, 400.0));
@@ -1661,7 +1662,6 @@ mod tests {
         app.perform(Action::OpenMenu(Menu::Main));
         save_proof(&mut app, "ui-arrow-menu");
 
-        app.perform(Action::ToggleDark);
         app.perform(Action::ToggleGrid);
         app.perform(Action::Tool(Tool::Select));
         click(&mut app, (290.0, 165.0));

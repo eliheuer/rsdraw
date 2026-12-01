@@ -109,10 +109,8 @@ impl WebApp {
     #[wasm_bindgen(constructor)]
     pub fn new() -> Self {
         console_error_panic_hook::set_once();
-        let mut app = App::new(false);
-        app.editor.theme = rsdraw_core::style::Theme::dark();
         Self {
-            app,
+            app: App::new(false),
             cpu: None,
             cpu_shadows: shadows::ShadowCache::default(),
         }
