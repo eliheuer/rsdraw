@@ -5,7 +5,6 @@
 
 mod app;
 mod icons;
-mod platform;
 mod widget;
 
 use std::path::PathBuf;
