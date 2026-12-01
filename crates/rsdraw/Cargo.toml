@@ -1,0 +1,22 @@
+[package]
+name = "rsdraw"
+description = "An infinite canvas whiteboard built on the Linebender stack"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rsdraw_core = { path = "../rsdraw_core" }
+# The Xilem fork carries a Metal premultiplication workaround for gfx-rs/wgpu#9922.
+# Return to upstream Xilem when a wgpu release that Xilem uses includes the fix.
+xilem = { git = "https://github.com/eliheuer/xilem", rev = "0b0b5e754ed7e024b92e246bc65d4ad8accbf0bf" }
+masonry = { git = "https://github.com/eliheuer/xilem", rev = "0b0b5e754ed7e024b92e246bc65d4ad8accbf0bf" }
+winit = "0.30"
+copypasta = "0.10.2"
+rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
+

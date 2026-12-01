@@ -1,0 +1,37 @@
+[workspace]
+resolver = "3"
+members = ["crates/rsdraw_core", "crates/rsdraw"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/eliheuer/rsdraw"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+too_many_arguments = "allow"
+
+[workspace.dependencies]
+imaging = "0.0.1"
+imaging_vello_cpu = "0.0.1"
+kurbo = "0.13.1"
+peniko = "0.6.1"
+parley = "0.8.0"
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[patch.crates-io]
+# Metal and wgpu still require block 0.1.6, which newer compilers reject
+# (rust-lang/rust#74840). Remove this when the renderer drops block.
+block = { git = "https://github.com/vaimeai/rust-block", rev = "b88ec0fad1ed2a675bef651e8e23d49b649ba0be" }

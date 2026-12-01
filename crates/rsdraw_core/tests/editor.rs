@@ -1,0 +1,225 @@
+// Copyright 2026 the rsdraw Authors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The editor driven through its input interface, as a host drives it.
+
+use kurbo::{Point, Vec2};
+use rsdraw_core::Editor;
+use rsdraw_core::editor::{Key, Modifiers, PointerButton, StyleChange, Tool};
+use rsdraw_core::geo::GeoKind;
+use rsdraw_core::shape::ShapeKind;
+use rsdraw_core::style::{ColorName, DashStyle, FillStyle, SizeStyle};
+
+const NONE: Modifiers = Modifiers {
+    shift: false,
+    alt: false,
+    command: false,
+};
+
+fn drag(editor: &mut Editor, from: (f64, f64), to: (f64, f64)) {
+    let (from, to) = (Point::from(from), Point::from(to));
+    editor.pointer_move(from, NONE);
+    editor.pointer_down(from, PointerButton::Primary, NONE, 1);
+    for step in 1..=8 {
+        editor.pointer_move(from.lerp(to, f64::from(step) / 8.0), NONE);
+    }
+    editor.pointer_up(to, PointerButton::Primary, NONE);
+}
+
+fn click(editor: &mut Editor, at: (f64, f64)) {
+    let at = Point::from(at);
+    editor.pointer_move(at, NONE);
+    editor.pointer_down(at, PointerButton::Primary, NONE, 1);
+    editor.pointer_up(at, PointerButton::Primary, NONE);
+}
+
+fn type_text(editor: &mut Editor, text: &str) {
+    for c in text.chars() {
+        let key = if c == ' ' { Key::Space } else { Key::Char(c) };
+        editor.key_down(key, NONE);
+    }
+}
+
+#[test]
+fn a_drag_with_the_rectangle_tool_makes_a_rectangle_and_selects_it() {
+    let mut editor = Editor::new();
+    editor.set_tool(Tool::Geo(GeoKind::Rectangle));
+    drag(&mut editor, (100.0, 100.0), (300.0, 220.0));
+    let page = editor.current_page();
+    assert_eq!(page.shapes.len(), 1);
+    let shape = &page.shapes[0];
+    assert!(matches!(shape.kind, ShapeKind::Geo { w, h, .. } if w == 200.0 && h == 120.0));
+    assert_eq!((shape.x, shape.y), (100.0, 100.0));
+    assert_eq!(editor.tool, Tool::Select);
+    assert_eq!(editor.selection, vec![shape.id]);
+}
+
+#[test]
+fn undo_and_redo_restore_the_document() {
+    let mut editor = Editor::new();
+    editor.set_tool(Tool::Geo(GeoKind::Ellipse));
+    drag(&mut editor, (100.0, 100.0), (300.0, 220.0));
+    drag(&mut editor, (200.0, 160.0), (400.0, 160.0));
+    assert_eq!(editor.current_page().shapes[0].x, 300.0);
+    editor.undo();
+    assert_eq!(editor.current_page().shapes[0].x, 100.0);
+    editor.undo();
+    assert!(editor.current_page().shapes.is_empty());
+    editor.redo();
+    editor.redo();
+    assert_eq!(editor.current_page().shapes[0].x, 300.0);
+}
+
+#[test]
+fn a_click_that_changes_nothing_leaves_no_undo_step() {
+    let mut editor = Editor::new();
+    editor.set_tool(Tool::Geo(GeoKind::Rectangle));
+    drag(&mut editor, (100.0, 100.0), (300.0, 220.0));
+    click(&mut editor, (100.0, 160.0));
+    click(&mut editor, (600.0, 600.0));
+    editor.undo();
+    assert!(editor.current_page().shapes.is_empty());
+}
+
+#[test]
+fn a_corner_drag_resizes_and_a_brush_selects() {
+    let mut editor = Editor::new();
+    editor.set_tool(Tool::Geo(GeoKind::Rectangle));
+    drag(&mut editor, (100.0, 100.0), (300.0, 200.0));
+    drag(&mut editor, (300.0, 200.0), (400.0, 300.0));
+    let shape = &editor.current_page().shapes[0];
+    assert!(matches!(shape.kind, ShapeKind::Geo { w, h, .. } if w == 300.0 && h == 200.0));
+    click(&mut editor, (700.0, 700.0));
+    assert!(editor.selection.is_empty());
+    drag(&mut editor, (50.0, 50.0), (150.0, 150.0));
+    assert_eq!(editor.selection.len(), 1);
+    click(&mut editor, (700.0, 700.0));
+    // A brush that lies wholly inside a hollow shape touches nothing.
+    drag(&mut editor, (200.0, 150.0), (260.0, 200.0));
+    assert!(editor.selection.is_empty());
+}
+
+#[test]
+fn text_is_typed_into_a_new_text_shape_as_one_undo_step() {
+    let mut editor = Editor::new();
+    editor.set_tool(Tool::Text);
+    click(&mut editor, (200.0, 200.0));
+    type_text(&mut editor, "hello world");
+    editor.key_down(Key::Escape, NONE);
+    let shape = &editor.current_page().shapes[0];
+    assert_eq!(shape.text(), Some("hello world"));
+    assert!(shape.local_bounds().width() > 60.0);
+    editor.undo();
+    assert!(editor.current_page().shapes.is_empty());
+}
+
+#[test]
+fn an_empty_text_shape_is_removed_and_leaves_no_undo_step() {
+    let mut editor = Editor::new();
+    editor.set_tool(Tool::Text);
+    click(&mut editor, (200.0, 200.0));
+    editor.key_down(Key::Escape, NONE);
+    assert!(editor.current_page().shapes.is_empty());
+    assert!(!editor.history.can_undo());
+}
+
+#[test]
+fn the_eraser_deletes_what_it_crosses() {
+    let mut editor = Editor::new();
+    editor.set_tool(Tool::Draw);
+    drag(&mut editor, (100.0, 100.0), (300.0, 100.0));
+    drag(&mut editor, (100.0, 200.0), (300.0, 200.0));
+    assert_eq!(editor.current_page().shapes.len(), 2);
+    editor.set_tool(Tool::Eraser);
+    drag(&mut editor, (200.0, 50.0), (200.0, 150.0));
+    assert_eq!(editor.current_page().shapes.len(), 1);
+}
+
+#[test]
+fn copy_and_paste_round_trip_through_text() {
+    let mut editor = Editor::new();
+    editor.set_tool(Tool::Geo(GeoKind::Star));
+    drag(&mut editor, (100.0, 100.0), (300.0, 300.0));
+    let copied = editor.copy().expect("a selection copies");
+    editor.paste(&copied);
+    assert_eq!(editor.current_page().shapes.len(), 2);
+    editor.paste("plain words");
+    assert_eq!(editor.current_page().shapes.len(), 3);
+    let json = editor.document.to_json();
+    let read = rsdraw_core::document::Document::from_json(&json).expect("the file reads back");
+    assert_eq!(read, editor.document);
+}
+
+/// Draws one of everything and writes `RSDRAW_PROOF`, for a visual check.
+#[test]
+fn a_sample_page_renders() {
+    let mut editor = Editor::new();
+    editor.viewport = kurbo::Size::new(1280.0, 800.0);
+    let colors = ColorName::ALL;
+    for (index, kind) in GeoKind::ALL.iter().enumerate() {
+        let (col, row) = ((index % 7) as f64, (index / 7) as f64);
+        editor.set_tool(Tool::Geo(*kind));
+        editor.apply_style(StyleChange::Color(colors[index % 12]));
+        editor.apply_style(StyleChange::Fill(FillStyle::ALL[index % 5]));
+        editor.apply_style(StyleChange::Dash(DashStyle::ALL[index % 4]));
+        let at = (60.0 + col * 150.0, 60.0 + row * 130.0);
+        drag(&mut editor, at, (at.0 + 120.0, at.1 + 100.0));
+    }
+    editor.apply_style(StyleChange::Color(ColorName::Black));
+    editor.apply_style(StyleChange::Dash(DashStyle::Draw));
+    editor.apply_style(StyleChange::Fill(FillStyle::None));
+    click(&mut editor, (1200.0, 760.0));
+
+    editor.set_tool(Tool::Draw);
+    let wave = |x: f64| Point::new(80.0 + x, 500.0 + (x / 30.0).sin() * 40.0);
+    editor.pointer_down(wave(0.0), PointerButton::Primary, NONE, 1);
+    for step in 1..120 {
+        editor.pointer_move(wave(f64::from(step) * 3.0), NONE);
+    }
+    editor.pointer_up(wave(360.0), PointerButton::Primary, NONE);
+
+    editor.set_tool(Tool::Highlight);
+    drag(&mut editor, (80.0, 600.0), (420.0, 610.0));
+
+    editor.set_tool(Tool::Arrow);
+    drag(&mut editor, (500.0, 480.0), (700.0, 560.0));
+    editor.set_tool(Tool::Line);
+    editor.apply_style(StyleChange::Size(SizeStyle::Xl));
+    drag(&mut editor, (500.0, 600.0), (700.0, 640.0));
+    editor.apply_style(StyleChange::Size(SizeStyle::M));
+    click(&mut editor, (1200.0, 760.0));
+
+    editor.set_tool(Tool::Note);
+    click(&mut editor, (880.0, 580.0));
+    type_text(&mut editor, "A note with some words");
+    editor.key_down(Key::Escape, NONE);
+
+    editor.set_tool(Tool::Text);
+    click(&mut editor, (1020.0, 500.0));
+    type_text(&mut editor, "Text shape");
+    editor.key_down(Key::Escape, NONE);
+
+    editor.set_tool(Tool::Frame);
+    drag(&mut editor, (1010.0, 560.0), (1230.0, 700.0));
+    editor.nudge(Vec2::ZERO);
+
+    // Rotate the note by its corner zone, and leave two shapes selected.
+    editor.select_all();
+    assert!(editor.selection.len() >= 27);
+    click(&mut editor, (1250.0, 20.0));
+    drag(&mut editor, (40.0, 40.0), (340.0, 180.0));
+    assert_eq!(editor.selection.len(), 2);
+
+    if let Ok(path) = std::env::var("RSDRAW_PROOF") {
+        editor
+            .render_image(2.0)
+            .save(&path)
+            .expect("the proof image is written");
+        editor.toggle_dark();
+        editor.show_grid = true;
+        editor
+            .render_image(1.0)
+            .save(path.replace(".png", "-dark.png"))
+            .expect("the dark proof image is written");
+    }
+}
