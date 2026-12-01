@@ -10,4 +10,4 @@
 
 ## Distribution
 
-Build the web release from its published source revision. Open **Source & licenses** in the packaged editor and verify that the matching source archive, font licenses, freehand notice, Rust runtime notices and dependency licenses resolve. Keep the corresponding source accessible while distributing the binary. For a native binary release, review the dependencies and notices for that target separately.
+Build the web release from its published source revision. Follow the packaged editor’s HTML license link and verify that the matching source archive, font licenses, freehand notice, Rust runtime notices and dependency licenses resolve. Keep the corresponding source accessible while distributing the binary. For a native binary release, review the dependencies and notices for that target separately.
